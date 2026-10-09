@@ -58,3 +58,23 @@ def test_account_with_no_sessions_still_reports_zero(tmp_path: Path) -> None:
     (app / "claude-code-sessions" / OLD / OLD_ORG).mkdir(parents=True)
     account = storage.find_account(app, OLD)
     assert account.total_sessions == 0
+
+
+def test_scheduled_task_runs_are_counted_apart_from_chats(storage_root: Path) -> None:
+    """A task every twenty minutes would otherwise read as hundreds of chats."""
+    tally = storage.tally(storage.find_account(storage_root, OLD))
+    assert tally == storage.Tally(chats=2, scheduled=1, cowork=1)
+    assert tally.total == 4
+
+
+def test_a_new_account_without_sessions_uses_its_latest_workspace(tmp_path: Path) -> None:
+    import os
+
+    app = tmp_path / "Claude"
+    early = app / "claude-code-sessions" / OLD / "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    late = app / "claude-code-sessions" / OLD / "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    early.mkdir(parents=True)
+    late.mkdir(parents=True)
+    os.utime(late, (1_700_000_000, 1_700_000_000))
+    os.utime(early, (1_800_000_000, 1_800_000_000))
+    assert storage.active_org(storage.find_account(app, OLD)).uuid == early.name

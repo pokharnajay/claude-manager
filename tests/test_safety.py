@@ -1,4 +1,4 @@
-"""The guarantees the tool rests on: never overwrite, never escape, never tear."""
+"""The guarantees the tool rests on: never clobber, never escape, never tear."""
 
 from __future__ import annotations
 
@@ -11,76 +11,67 @@ from claude_migrator import safety
 from claude_migrator.safety import SafetyError
 
 
-# ------------------------------------------------------------------ creation
+# ------------------------------------------------------------------ placing
 
 
-def test_copy_creates_a_missing_file(tmp_path: Path) -> None:
+def test_a_missing_file_is_added(tmp_path: Path) -> None:
     src = tmp_path / "a.json"
     src.write_text("payload")
-    assert safety.copy_file_exclusive(src, tmp_path / "out" / "a.json") is True
+    assert safety.place_file(src, tmp_path / "out" / "a.json", replace=False) is True
     assert (tmp_path / "out" / "a.json").read_text() == "payload"
 
 
-def test_copy_refuses_to_touch_an_existing_file(tmp_path: Path) -> None:
+def test_adding_never_touches_a_file_that_appeared_meanwhile(tmp_path: Path) -> None:
     src = tmp_path / "a.json"
     src.write_text("new")
     dst = tmp_path / "a-copy.json"
     dst.write_text("PRECIOUS")
 
-    assert safety.copy_file_exclusive(src, dst) is False
+    assert safety.place_file(src, dst, replace=False) is False
     assert dst.read_text() == "PRECIOUS"
 
 
-def test_copy_preserves_modification_time(tmp_path: Path) -> None:
+def test_replacing_swaps_the_contents(tmp_path: Path) -> None:
+    src = tmp_path / "a.json"
+    src.write_text("newer")
+    dst = tmp_path / "b.json"
+    dst.write_text("older")
+    assert safety.place_file(src, dst, replace=True) is True
+    assert dst.read_text() == "newer"
+
+
+def test_placing_keeps_the_modification_time(tmp_path: Path) -> None:
+    """Import compares modification times, so a copy must not look newer than it is."""
     src = tmp_path / "a.json"
     src.write_text("x")
     os.utime(src, (1_700_000_000, 1_700_000_000))
-    safety.copy_file_exclusive(src, tmp_path / "b.json")
+    safety.place_file(src, tmp_path / "b.json", replace=False)
     assert int((tmp_path / "b.json").stat().st_mtime) == 1_700_000_000
 
 
-def test_a_failed_copy_leaves_no_partial_file(tmp_path: Path, monkeypatch) -> None:
+def test_a_failed_copy_leaves_the_original_and_no_partial_file(tmp_path: Path, monkeypatch) -> None:
     src = tmp_path / "a.json"
     src.write_text("payload")
     dst = tmp_path / "b.json"
+    dst.write_text("original")
 
     def boom(*args, **kwargs):
         raise OSError("disk died mid-copy")
 
     monkeypatch.setattr(safety.shutil, "copyfileobj", boom)
     with pytest.raises(OSError):
-        safety.copy_file_exclusive(src, dst)
-    assert not dst.exists()
+        safety.place_file(src, dst, replace=True)
+    assert dst.read_text() == "original"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.json", "b.json"]
 
 
-def test_directory_copy_refuses_an_existing_destination(tmp_path: Path) -> None:
-    src = tmp_path / "src"
-    (src / "inner").mkdir(parents=True)
-    (src / "inner" / "f.bin").write_bytes(b"data")
-    dst = tmp_path / "dst"
-    dst.mkdir()
-    (dst / "keep.txt").write_text("keep me")
-
-    assert safety.copy_tree_exclusive(src, dst) is False
-    assert (dst / "keep.txt").read_text() == "keep me"
-
-
-def test_directory_copy_moves_a_complete_tree_into_place(tmp_path: Path) -> None:
-    src = tmp_path / "src"
-    (src / "inner").mkdir(parents=True)
-    (src / "inner" / "f.bin").write_bytes(b"data")
-
-    assert safety.copy_tree_exclusive(src, tmp_path / "dst") is True
-    assert (tmp_path / "dst" / "inner" / "f.bin").read_bytes() == b"data"
-
-
-def test_directory_copy_cleans_up_its_staging_area(tmp_path: Path) -> None:
-    src = tmp_path / "src"
-    src.mkdir()
-    (src / "f").write_text("x")
-    safety.copy_tree_exclusive(src, tmp_path / "dst")
-    leftovers = [p for p in tmp_path.iterdir() if p.name.startswith(".migrator-")]
-    assert leftovers == []
+def test_placing_leaves_no_temp_file_behind(tmp_path: Path) -> None:
+    src = tmp_path / "a.json"
+    src.write_text("x")
+    (tmp_path / "out").mkdir()
+    safety.place_file(src, tmp_path / "out" / "a.json", replace=False)
+    safety.place_file(src, tmp_path / "out" / "a.json", replace=True)
+    assert [p.name for p in (tmp_path / "out").iterdir()] == ["a.json"]
 
 
 # -------------------------------------------------------------- atomic write
@@ -148,39 +139,6 @@ def test_space_check_refuses_an_impossible_copy(tmp_path: Path) -> None:
 
 def test_space_check_works_for_a_directory_not_yet_created(tmp_path: Path) -> None:
     safety.require_free_space(tmp_path / "does" / "not" / "exist", 1024)
-
-
-# -------------------------------------------------------------- verification
-
-
-def test_verification_accepts_a_complete_copy(tmp_path: Path) -> None:
-    src = tmp_path / "src"
-    src.mkdir()
-    (src / "a").write_text("aaa")
-    dst = tmp_path / "dst"
-    safety.copy_tree_exclusive(src, dst)
-    ok, _ = safety.verify_copy(src, dst)
-    assert ok
-
-
-def test_verification_rejects_a_truncated_copy(tmp_path: Path) -> None:
-    src = tmp_path / "src"
-    src.mkdir()
-    (src / "a").write_text("aaa")
-    (src / "b").write_text("bbb")
-    dst = tmp_path / "dst"
-    dst.mkdir()
-    (dst / "a").write_text("aaa")
-
-    ok, detail = safety.verify_copy(src, dst)
-    assert not ok
-    assert "1 of 2 files" in detail
-
-
-def test_verification_rejects_a_missing_copy(tmp_path: Path) -> None:
-    ok, detail = safety.verify_copy(tmp_path, tmp_path / "nope")
-    assert not ok
-    assert "missing" in detail
 
 
 # ---------------------------------------------------------------------- lock

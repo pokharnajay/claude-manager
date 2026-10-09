@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Claude Migrator — restore Claude history across accounts and Macs</title>
-<meta name="description" content="A small macOS app that restores Claude conversation history hidden by an account switch, and moves it between Macs.">
+<title>Claude Migrator — take your Claude history to another account</title>
+<meta name="description" content="A small macOS app with two buttons: back up a Claude account, then import it into another account or onto another Mac.">
 <meta property="og:title" content="Claude Migrator">
 <meta property="og:description" content="Your Claude conversations did not disappear. They are just filed under your old account.">
 <meta property="og:image" content="https://pokharnajay.github.io/claude-migrator/screenshot.png">
@@ -133,8 +133,8 @@
     </svg>
   </div>
   <h1>Claude Migrator</h1>
-  <p class="tagline">Your Claude conversations did not disappear.<br>They are just filed under your old account.</p>
-  <p class="sub">A small macOS app that puts them back — and moves them between Macs.</p>
+  <p class="tagline">Switching Claude accounts hides your history.<br>Take it with you.</p>
+  <p class="sub">A small macOS app with two buttons: back up one account, import into another.</p>
 
   <div class="run">
     <div class="run-bar">
@@ -150,7 +150,7 @@
     <a href="https://github.com/pokharnajay/claude-migrator">source on GitHub</a>
   </p>
 
-  <div class="shot"><img src="screenshot.png" alt="The Claude Migrator window, listing accounts by e-mail"></div>
+  <div class="shot"><img src="screenshot.png" alt="The Claude Migrator window, with Back Up and Import"></div>
 </header>
 
 <main class="wrap">
@@ -163,7 +163,7 @@
   config.json                                        → lastKnownAccountUuid
   claude-code-sessions/&lt;account&gt;/&lt;org&gt;/local_*.json
   local-agent-mode-sessions/&lt;account&gt;/&lt;org&gt;/local_*.json</pre>
-  <p>A new sign-in makes the app read a different <code>&lt;account&gt;</code> folder. The old one is still on disk — untouched, and unreachable. Claude Migrator copies it into the account you are actually signed in to.</p>
+  <p>A new sign-in makes the app read a different <code>&lt;account&gt;</code> folder. The old one is still on disk, untouched and unreachable. Claude Migrator backs it up and imports it into the account you are signed in to.</p>
 </section>
 
 <section>
@@ -176,10 +176,10 @@ python3 app.py</pre>
       <p>That is the whole installation.</p>
     </li>
     <li><strong>Wait out the first run</strong>
-      <p>About a minute. It creates a <code>.venv</code> inside the folder, installs PySide6 into it, and opens the window. Every run after that starts immediately — and nothing is installed into your system Python.</p>
+      <p>About a minute. It creates a <code>.venv</code> inside the folder, installs PySide6 into it, and opens the window. Every run after that starts immediately, and nothing is installed into your system Python.</p>
     </li>
     <li><strong>Quit Claude</strong>
-      <p>The migrator refuses to write anything while the Claude desktop app is running, because Claude holds these files open and rewrites its own index as it goes.</p>
+      <p>Back Up and Import stay off while the Claude desktop app is running, because Claude holds these files open and rewrites them as it goes. The window has a Quit Claude button and notices on its own when Claude has gone.</p>
     </li>
   </ol>
   <div class="note">
@@ -189,49 +189,58 @@ python3 app.py</pre>
 </section>
 
 <section>
-  <h2>Restore history on this Mac</h2>
-  <table>
-    <tr><th style="width:170px">Step</th><th>What happens</th></tr>
-    <tr><td><strong>Scan</strong></td><td>Runs on launch, and again on <strong>Rescan</strong>. Reports what the signed-in account already holds — session counts, date range and its most recent conversation — alongside every other account on this Mac, by e-mail. Writes nothing.</td></tr>
-    <tr><td><strong>Back&nbsp;Up</strong></td><td>Clones your entire Claude footprint to <code>~/Downloads/claude-backup-&lt;timestamp&gt;/</code>, then verifies it file-by-file. Restore stays locked until verification passes.</td></tr>
-    <tr><td><strong>Restore Sessions</strong></td><td>Merges the old account's sessions into the signed-in one.</td></tr>
-  </table>
-  <p>Or press <strong>Merge</strong> to do all three at once. It rescans, shows what it is about to merge and asks you to confirm, takes a verified backup, then merges the ticked accounts into the signed-in one. If the backup does not verify, nothing is merged.</p>
-  <p>Reopen Claude and the conversations are back in the sidebar.</p>
+  <h2>Moving to another account</h2>
+  <ol class="steps">
+    <li><strong>Back up</strong>
+      <p>Signed in to the account you are leaving, quit Claude and press <strong>Back Up</strong>. You get <code>~/Downloads/claude-app-backup-&lt;timestamp&gt;/</code>.</p>
+    </li>
+    <li><strong>Switch accounts</strong>
+      <p>Open Claude, sign out, sign in to the other account, and quit Claude again. The window picks up the new account by itself.</p>
+    </li>
+    <li><strong>Import</strong>
+      <p>Press <strong>Import…</strong> and choose that folder. You see exactly what will be added before anything happens. Open Claude and the chats are in the sidebar.</p>
+    </li>
+  </ol>
+  <div class="note">
+    <strong>Never backed up the old account?</strong> If it was signed in on this Mac, its history is still on disk. <strong>Back up another account on this Mac…</strong> backs it up without signing in to it. To move to another Mac, copy the backup folder across and import it there.
+  </div>
 </section>
 
 <section>
-  <h2>Move history to another Mac</h2>
-  <h3>On the Mac that has the history</h3>
-  <p>Tick the account, press <strong>Export Bundle…</strong>. You get a zip in <code>~/Downloads</code> holding the sessions, the CLI transcripts they need in order to actually open, and a SHA-256 for every file.</p>
-  <h3>On the other Mac</h3>
-  <p>Install Claude Migrator, sign in to Claude, quit Claude, then press <strong>Import Bundle…</strong> and pick the zip. Everything merges into whichever account is signed in there. Anything already present is left alone.</p>
-  <div class="note">
-    <strong>One caveat.</strong> Sessions remember the folder they ran in. If that folder does not exist on the second Mac, the session still opens, but Claude will not find the project files. The import tells you exactly which ones.
-  </div>
+  <h2>What a backup holds</h2>
+  <table>
+    <tr><th style="width:170px">What</th><th>Includes</th></tr>
+    <tr><td><strong>Chats</strong></td><td>Claude Code and Cowork conversations, which ones are archived, and the transcripts they need to open.</td></tr>
+    <tr><td><strong>Cowork</strong></td><td>Memory, plugins, settings and artifacts.</td></tr>
+    <tr><td><strong>Scheduled tasks</strong></td><td>The tasks themselves and their prompts.</td></tr>
+    <tr><td><strong>Setup</strong></td><td>Desktop MCP servers and extensions; <code>~/.claude</code> settings, <code>CLAUDE.md</code>, plugins, skills, agents and commands; MCP servers from <code>~/.claude.json</code>.</td></tr>
+  </table>
+  <p>Left out on purpose: sign-in state and tokens, caches, and the multi-gigabyte VM images Claude downloads again by itself. Copies are APFS clones, so gigabytes take seconds, and every file is checked against the original before the backup is called done.</p>
+</section>
+
+<section>
+  <h2>How import decides</h2>
+  <p class="lead">A file that is not here yet is added. A file that is here already is replaced only if the backup's copy is newer, and kept if the one here is newer.</p>
+  <p>A chat is matched by its session file, so importing the same backup twice changes nothing the second time, and no chat is ever doubled. The archive list, Cowork's artifacts and scheduled tasks are merged rather than replaced. MCP servers are added unless one of the same name is already there.</p>
 </section>
 
 <section>
   <h2>What it will not do</h2>
-  <p class="lead">This tool creates files. That is the whole surface area — no code path in it deletes or overwrites anything.</p>
   <div class="grid">
-    <div class="card"><h4>Never overwrites</h4><p>Files are created with <code>O_EXCL</code>, so the existence check and the write are one atomic step. A file Claude writes at the same moment is left exactly as Claude wrote it.</p></div>
-    <div class="card"><h4>Never half-writes</h4><p>Session folders are staged and moved into place. The archive index is a set union written to a temp file and renamed.</p></div>
-    <div class="card"><h4>Backup first, always</h4><p>File counts and byte totals are compared per item. The restore button does not unlock until that passes.</p></div>
-    <div class="card"><h4>Stays in its lane</h4><p>A symlinked or oddly-named entry resolving outside the folder being migrated is refused outright.</p></div>
-    <div class="card"><h4>Idempotent</h4><p>Running anything twice is a no-op. The second pass finds nothing left to copy.</p></div>
-    <div class="card"><h4>Offline by construction</h4><p>No networking code, and Qt's network module is stripped from the build. Nothing leaves your Mac.</p></div>
+    <div class="card"><h4>Never deletes</h4><p>Nothing already in the account is removed, including chats the backup does not have.</p></div>
+    <div class="card"><h4>Never loses what it replaces</h4><p>Anything an import changes is first saved to <code>claude-import-undo-&lt;timestamp&gt;</code> in Downloads, at its original path.</p></div>
+    <div class="card"><h4>Never half-writes</h4><p>Every file is written beside its destination and renamed into place, so Claude never reads half a file.</p></div>
+    <div class="card"><h4>Never touches sign-in</h4><p>Claude's account config, tokens and cookies are not backed up and never written.</p></div>
+    <div class="card"><h4>Never trusts a backup</h4><p>Every file must be present at its recorded size, and a path pointing outside the folder is refused, before anything is imported.</p></div>
+    <div class="card"><h4>Offline by construction</h4><p>No networking code. Nothing leaves your Mac.</p></div>
   </div>
-
-  <h3>Imported bundles are treated as hostile</h3>
-  <p>A zip from another machine is untrusted input, validated in full <em>before</em> anything is extracted — and rejected for absolute paths, <code>..</code> traversal, symlink members, unexpected top-level directories, non-UUID workspace segments, file names that are not sessions or transcripts, a missing or future-versioned manifest, or zip-bomb signatures. Every surviving member is checksummed against the manifest and discarded on mismatch.</p>
 </section>
 
 <section>
   <h2>Run the tests</h2>
 <pre>.venv/bin/pip install pytest
-QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q   # 112 tests</pre>
-  <p class="lead">Tests never touch real Claude data — they build a synthetic storage tree in a temp directory, including the hostile archives the importer has to refuse.</p>
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q   # 124 tests</pre>
+  <p class="lead">Tests never touch real Claude data. They build a synthetic storage tree in a temp directory, including a planted token that must never reach a backup and damaged backups the importer has to refuse.</p>
 </section>
 
 </main>

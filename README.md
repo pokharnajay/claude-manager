@@ -2,16 +2,16 @@
 
 # Claude Migrator
 
-**Your Claude conversations did not disappear. They are just filed under your old account.**
+**Switching Claude accounts hides your history. Take it with you.**
 
-A small macOS app that puts them back — and moves them between Macs.
+A small macOS app with two buttons: back up one account, import into another.
 
 ![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)
 ![Platform](https://img.shields.io/badge/macOS-11%2B-black?style=flat-square)
 ![Python](https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-112%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-124%20passing-brightgreen?style=flat-square)
 
-<img src="docs/screenshot.png" width="720" alt="Claude Migrator window">
+<img src="docs/screenshot.png" width="680" alt="Claude Migrator window with Back Up and Import">
 
 </div>
 
@@ -29,12 +29,11 @@ That is the whole installation.
 
 The first run takes about a minute: it creates a `.venv` inside the folder,
 installs PySide6 into it, and starts the window. Every run after that opens
-immediately. Nothing is installed into your system Python, and nothing is
-written outside the folder you cloned into.
+immediately. Nothing is installed into your system Python.
 
-**Before you use it, quit the Claude desktop app.** The migrator refuses to
-write anything while Claude is running — Claude holds these files open and
-rewrites its own index as it goes.
+**Back Up and Import stay off while the Claude desktop app is running**,
+because Claude holds these files open and rewrites them as it goes. The window
+has a **Quit Claude** button, and it notices on its own when Claude has gone.
 
 <details>
 <summary>Requirements</summary>
@@ -56,120 +55,86 @@ rm -rf .venv
 python3 app.py
 ```
 
-To set it up by hand instead:
-
-```bash
-python3 -m venv .venv
-.venv/bin/pip install pyside6-essentials
-.venv/bin/python app.py
-```
-
 </details>
 
-## The problem it solves
+## Moving to another account
 
-Sign in to Claude with a different account and every previous conversation
-vanishes from the sidebar. It looks like the history was wiped.
+1. Signed in to the account you are leaving, quit Claude and press **Back Up**.
+   You get `~/Downloads/claude-app-backup-<timestamp>/`.
+2. Open Claude, sign out, sign in to the other account, and quit Claude again.
+   The window picks up the new account by itself.
+3. Press **Import…** and choose that folder. You see what will be added before
+   anything happens.
 
-It was not. Claude's desktop app keys its session storage by account UUID:
+Open Claude and the chats are in the sidebar.
 
-```
-~/Library/Application Support/Claude/
-  config.json                                        → lastKnownAccountUuid
-  claude-code-sessions/<account>/<org>/local_*.json
-  local-agent-mode-sessions/<account>/<org>/local_*.json
-```
+The old account was signed in on this Mac before, but you never backed it up?
+Its history is still on disk. **Back up another account on this Mac…** backs it
+up without signing in to it.
 
-A new sign-in makes the app read a different `<account>` folder. The old one is
-still sitting on disk, untouched and unreachable.
+To move to another Mac, copy the backup folder across and import it there.
 
-Claude Migrator copies it into the account you are actually signed in to.
+## What a backup holds
 
-## Restore history on this Mac
+| | |
+|---|---|
+| **Chats** | Claude Code and Cowork conversations, which ones are archived, and the transcripts they need to open |
+| **Cowork** | Memory, plugins, settings and artifacts |
+| **Scheduled tasks** | The tasks themselves and their prompts |
+| **Setup** | Desktop MCP servers and extensions; `~/.claude` settings, `CLAUDE.md`, plugins, skills, agents and commands; MCP servers from `~/.claude.json` |
 
-| Step | What happens |
-|------|--------------|
-| **1. Scan** | Runs on launch, and again on **Rescan**. Reports what the signed-in account already holds — session counts, date range, and its most recent conversation — alongside every other account on this Mac, by e-mail. Writes nothing. |
-| **2. Back Up** | Clones your entire Claude footprint to `~/Downloads/claude-backup-<timestamp>/`, then verifies it file-by-file. **Restore stays locked until verification passes.** |
-| **3. Restore Sessions** | Merges the old account's sessions into the signed-in one. |
+Left out on purpose: sign-in state and tokens, caches, and the multi-gigabyte
+VM images Claude downloads again by itself. A backup is checked file by file
+against the original before it is called done.
 
-Or press **Merge** to do all three at once. It rescans, shows what it is about
-to merge and asks you to confirm, takes a verified backup, then merges the ticked
-accounts into the signed-in one. If the backup does not verify, nothing is merged.
+Copies are APFS clones, so even gigabytes of transcripts take seconds and almost
+no extra disk until something changes.
 
-Reopen Claude and the conversations are back in the sidebar.
+The window counts runs of scheduled tasks separately from chats. A task that
+runs every twenty minutes leaves a session behind each time, so a raw count
+can be ten times the number of conversations you actually had.
 
-Sessions whose CLI transcript is no longer on disk are listed at the end — they
-return to the sidebar, but open empty.
+## How import decides
 
-## Move history to another Mac
+One rule covers every file:
 
-**On the Mac that has the history**
+- **Not here yet** → added.
+- **Here already** → replaced only if the backup's copy is newer; kept if the
+  one here is newer.
 
-1. Tick the account you want to move.
-2. **Export Bundle…**
+A chat is matched by its session file, so **importing the same backup twice
+changes nothing the second time, and no chat is ever doubled.** A chat you
+carried on after importing it keeps your newer turns.
 
-You get a zip in `~/Downloads` containing the sessions, the CLI transcripts
-they need in order to actually open, and a SHA-256 for every file.
+The archive list, Cowork's artifacts and scheduled tasks are merged, not
+replaced. MCP servers are added to `~/.claude.json` unless one of the same
+name is already there.
 
-**On the other Mac**
-
-1. Clone this repo, `python3 app.py`, sign in to Claude, then quit Claude.
-2. **Import Bundle…** and pick the zip.
-
-The sessions merge into whatever account is signed in there. Anything already
-present is left alone.
-
-> Sessions remember the folder they ran in. If that folder does not exist on
-> the second Mac, the session still opens, but Claude will not find the project
-> files. The import reports exactly which ones.
+A backup of another account goes into the signed-in account's active
+workspace, which is the one Claude shows. A backup of the signed-in account
+itself goes back where it came from.
 
 ## What it will not do
 
-This tool creates files. That is the entire surface area — there is no code
-path in it that deletes or overwrites anything.
-
-- **Never overwrites.** Files are created with `O_EXCL`, so the "does it exist"
-  check and the write are one atomic step. A file Claude writes at the same
-  moment is left exactly as Claude wrote it.
-- **Never deletes.** No `rm`, no truncate, no move-aside.
-- **Never half-writes.** Cowork session folders are built in a staging
-  directory and moved into place. The archive index is a set union written to a
-  temp file and renamed.
-- **Never runs without a verified backup.** File counts and byte totals are
-  compared per item before the restore button unlocks.
-- **Refuses to escape.** A symlinked or oddly-named entry that resolves outside
-  the folder being migrated is rejected.
-- **Runs once at a time**, enforced by a PID lock that reclaims itself after a
+- **Never deletes anything.** Nothing already in the account is removed,
+  including chats the backup does not have.
+- **Never loses what it replaces.** Anything an import changes is first saved
+  to `~/Downloads/claude-import-undo-<timestamp>/` at its original path.
+- **Never half-writes.** Every file is written beside its destination and
+  renamed into place.
+- **Never touches sign-in.** Claude's account config, tokens and cookies are not
+  backed up and never written.
+- **Never trusts a backup folder.** It is checked against its own manifest
+  before import: every file must be present at its recorded size, and any path
+  that points outside the folder is refused.
+- **Runs once at a time**, enforced by a lock that reclaims itself after a
   crash.
-
-Re-running anything is a no-op. Machine-specific state
-(`scheduled-tasks.json`, `rpm/`, `cowork-*-cache.json`, `debug/`) is
-deliberately left behind — only conversation history moves.
-
-### Imported bundles are treated as hostile
-
-A zip from another machine is untrusted input. It is fully validated *before*
-anything is extracted, and rejected outright for any of:
-
-| Rejected | Why |
-|---|---|
-| Absolute paths, `..` traversal | Classic zip-slip — writing outside the target |
-| Symlink members | Same, via a link that redirects a later write |
-| Unexpected top-level directories | Only session stores and transcripts belong in a bundle |
-| Non-UUID workspace segments | Malformed or hand-crafted paths |
-| File names that are not sessions or transcripts | Blocks e.g. a shell script posing as a session |
-| Missing, unreadable, or future-versioned manifest | Not produced by this tool |
-| > 200,000 members, > 20 GB, or an implausible compression ratio | Zip bombs |
-
-Every surviving member is then checksummed against the manifest and discarded
-on mismatch.
 
 ## Privacy
 
 Everything happens on your Mac. The app makes no network requests — there is no
-networking code in it. Account e-mails are read from your own local config
-purely to label the accounts in the window.
+networking code in it. Account e-mails are read from your own local files purely
+to label accounts in the window.
 
 The one time anything is downloaded is the first run, when `pip` fetches
 PySide6 from PyPI.
@@ -179,43 +144,42 @@ PySide6 from PyPI.
 | Module | Responsibility |
 |---|---|
 | [`app.py`](app.py) | Entry point — bootstraps the environment, opens the window |
-| [`storage.py`](claude_migrator/storage.py) | Finds accounts, workspaces, and the signed-in account |
+| [`storage.py`](claude_migrator/storage.py) | Finds accounts, workspaces and the signed-in account; counts chats |
 | [`identity.py`](claude_migrator/identity.py) | Resolves an account UUID to an e-mail and name |
-| [`safety.py`](claude_migrator/safety.py) | Every write — containment, space, verification, locking |
-| [`backup.py`](claude_migrator/backup.py) | APFS-cloned snapshot, then verifies it |
-| [`sync.py`](claude_migrator/sync.py) | Plans and executes a same-machine merge |
-| [`portable.py`](claude_migrator/portable.py) | Export to a zip; validate and import one |
+| [`backup.py`](claude_migrator/backup.py) | Makes and checks a backup folder |
+| [`restore.py`](claude_migrator/restore.py) | Validates a backup, plans an import, carries it out |
+| [`safety.py`](claude_migrator/safety.py) | Every write — containment, space, atomic placement, locking |
 | [`ui.py`](claude_migrator/ui.py) | The window |
-
-Backups use APFS clones (`cp -c`), so snapshotting gigabytes of transcripts
-takes about a second and costs almost no disk until something changes.
 
 ```bash
 .venv/bin/pip install pytest
-QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q    # 112 tests
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q    # 124 tests
 ```
 
-Tests never touch real Claude data — they build a synthetic storage tree in a
-temp directory, including the hostile archives the importer must refuse.
+Tests never touch real Claude data. They build a synthetic storage tree in a
+temp directory, including a planted token that must never reach a backup and
+damaged backups the importer has to refuse.
 
 ## Troubleshooting
 
 **`python3: command not found`** — install Python from
 [python.org](https://www.python.org/downloads/macos/) or with `brew install python`.
 
-**The Restore button is greyed out** — Claude is still running. Quit it (⌘Q,
-and check it is not in the Dock), then press **Rescan**.
+**The buttons are greyed out** — Claude is still running. Press **Quit Claude**,
+or quit it yourself (⌘Q, and check it is not in the Dock).
 
-**"Backup could not be verified"** — the copy did not match the source, so the
-restore was refused before touching anything. Usually free disk space. The
-partial backup folder is left in `~/Downloads` for inspection.
+**"That is not a Claude Migrator backup"** — choose the
+`claude-app-backup-…` folder itself, not `Downloads` and not a folder inside it.
 
-**My old account is not listed** — it has no storage on this Mac. If the
-history is on another machine, use **Export Bundle** there instead.
+**"The backup is incomplete"** — a file was removed or changed since the backup
+was made, often by a partial copy between Macs. Copy the folder again, or make a
+new backup.
 
-**Restored sessions open empty** — the session came back but its CLI transcript
-in `~/.claude/projects` is gone. The app lists these by title after a restore.
-Nothing can recover the text if that file no longer exists.
+**"Made by an older version"** — folders named `claude-backup-…` come from the
+previous version of this app. Make a new backup with **Back Up**.
+
+**Imported chats open empty** — the chat came back but its transcript in
+`~/.claude/projects` was already gone when the backup was made.
 
 ## Licence
 

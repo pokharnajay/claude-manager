@@ -1,15 +1,32 @@
-"""Snapshots the whole Claude storage footprint into ~/Downloads.
+"""Saves one account's Claude history, and this Mac's Claude setup, to a folder.
+
+A backup is a plain folder in ~/Downloads named `claude-app-backup-<timestamp>`:
+
+    manifest.json                       who it belongs to, and every file in it
+    account/claude-code-sessions/<org>/ Claude Code chats, archive flags, tasks
+    account/local-agent-mode-sessions/<org>/
+                                        Cowork chats, memory, plugins, settings
+    account/skills-plugin/<org>/        the account's Cowork skills, for
+                                        reference — Claude re-downloads them
+    app/                                desktop MCP servers and extensions
+    cli/                                ~/.claude — transcripts, settings,
+                                        plugins, skills, scheduled tasks …
+    cli/mcp-servers.json                MCP servers from ~/.claude.json
+
+Left out on purpose: sign-in state and tokens (config.json, cookies, browser
+storage), caches, and the multi-gigabyte VM images Claude downloads again.
 
 Copies go through `cp -c`, which asks APFS for a clone: the copy shares blocks
-with the original until one of them changes, so backing up gigabytes of CLI
-transcripts takes about a second and costs almost no disk. On a non-APFS
-volume this falls back to a normal recursive copy.
+with the original until one of them changes, so even gigabytes of transcripts
+take seconds and almost no disk.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import socket
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -17,61 +34,97 @@ from datetime import datetime
 from pathlib import Path
 
 from . import safety, storage
+from .safety import SafetyError
 
 ProgressFn = Callable[[int, int, str], None]
 
 DOWNLOADS = Path.home() / "Downloads"
 
+PREFIX = "claude-app-backup-"
+FORMAT = "claude-app-backup"
+VERSION = 1
+MANIFEST = "manifest.json"
+
+# Machine-wide desktop setup worth carrying along.
+APP_ITEMS = (
+    "claude_desktop_config.json",
+    "Claude Extensions",
+    "Claude Extensions Settings",
+    "extensions-installations.json",
+    "mcp-user-tool-toggles.json",
+)
+
+# Everything in ~/.claude is kept except what is running state, cache, or a
+# secret. Session keys in particular must never land in a folder in Downloads.
+CLI_SKIP = frozenset(
+    {
+        "sessions",
+        "session-env",
+        "shell-snapshots",
+        "telemetry",
+        "statsig",
+        "cache",
+        "debug",
+        "ide",
+        "paste-cache",
+        ".DS_Store",
+        "Icon\r",
+    }
+)
+
+MCP_FILE = "mcp-servers.json"
+
 
 @dataclass(frozen=True)
-class BackupItem:
+class Item:
     label: str
     src: Path
-    rel: str  # where it lands inside the backup directory
+    rel: str  # where it lands inside the backup
 
 
-def backup_items(
-    app_support: Path = storage.APP_SUPPORT,
-    cli_home: Path = storage.CLI_HOME,
-    include_transcripts: bool = True,
-) -> list[BackupItem]:
-    """Everything worth preserving, in the order it should be copied."""
-    candidates: list[BackupItem] = [
-        BackupItem("Claude Code sessions", app_support / storage.CODE_TREE, storage.CODE_TREE),
-        BackupItem("Cowork sessions", app_support / storage.AGENT_TREE, storage.AGENT_TREE),
-        BackupItem("Account config", app_support / "config.json", "config.json"),
-        BackupItem(
-            "Desktop MCP config",
-            app_support / "claude_desktop_config.json",
-            "claude_desktop_config.json",
-        ),
-        BackupItem("CLI settings", cli_home / "settings.json", "settings.json"),
-        BackupItem("CLI local settings", cli_home / "settings.local.json", "settings.local.json"),
-        BackupItem("CLAUDE.md", cli_home / "CLAUDE.md", "CLAUDE.md"),
-        BackupItem("CLI state", cli_home.parent / ".claude.json", "claude.json"),
+def items_for(account_uuid: str, app_support: Path, cli_home: Path) -> list[Item]:
+    """Everything that goes into a backup of one account, in copy order."""
+    found = [
+        Item("Claude Code chats", app_support / storage.CODE_TREE / account_uuid,
+             f"account/{storage.CODE_TREE}"),
+        Item("Cowork chats", app_support / storage.AGENT_TREE / account_uuid,
+             f"account/{storage.AGENT_TREE}"),
     ]
-    if include_transcripts:
-        candidates.insert(
-            2, BackupItem("CLI transcripts", cli_home / "projects", "projects")
-        )
-    return [item for item in candidates if item.src.exists()]
+    skills = app_support / storage.AGENT_TREE / storage.SKILLS_TREE
+    if skills.is_dir():
+        for org in sorted(skills.iterdir()):
+            if storage.is_uuid(org.name):
+                found.append(Item("Cowork skills", org / account_uuid,
+                                  f"account/{storage.SKILLS_TREE}/{org.name}"))
+    for name in APP_ITEMS:
+        found.append(Item("Desktop setup", app_support / name, f"app/{name}"))
+    if cli_home.is_dir():
+        for entry in sorted(cli_home.iterdir()):
+            if entry.name not in CLI_SKIP:
+                found.append(Item("Claude Code setup", entry, f"cli/{entry.name}"))
+    return [item for item in found if item.src.exists() and not item.src.is_symlink()]
 
 
-def total_size(items: list[BackupItem]) -> int:
-    total = 0
-    for item in items:
-        if item.src.is_file():
-            total += item.src.stat().st_size
-        else:
-            total += sum(p.stat().st_size for p in item.src.rglob("*") if p.is_file())
-    return total
+def _files(root: Path):
+    """Regular files under `root`, never following a symlink."""
+    if root.is_file():
+        yield root
+        return
+    for folder, dirs, files in os.walk(root):
+        base = Path(folder)
+        dirs[:] = [d for d in dirs if not (base / d).is_symlink()]
+        for name in files:
+            path = base / name
+            if not path.is_symlink():
+                yield path
 
 
 def _clone(src: Path, dst: Path) -> None:
-    """Clone on APFS, plain copy anywhere else."""
+    """Clone on APFS, plain copy anywhere else. Modification times are kept,
+    because import uses them to tell which copy of a file is newer."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     result = subprocess.run(
-        ["cp", "-c", "-R", str(src), str(dst)], capture_output=True, text=True
+        ["cp", "-c", "-p", "-R", str(src), str(dst)], capture_output=True, text=True
     )
     if result.returncode == 0:
         return
@@ -81,78 +134,104 @@ def _clone(src: Path, dst: Path) -> None:
         shutil.copy2(src, dst)
 
 
-def _unique_destination(parent: Path) -> Path:
+def _destination(parent: Path) -> Path:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    dest = parent / f"claude-backup-{stamp}"
+    dest = parent / f"{PREFIX}{stamp}"
     suffix = 2
     while dest.exists():
-        dest = parent / f"claude-backup-{stamp}-{suffix}"
+        dest = parent / f"{PREFIX}{stamp}-{suffix}"
         suffix += 1
     return dest
+
+
+def _cli_mcp_servers(cli_home: Path) -> dict:
+    """The MCP servers from ~/.claude.json — and nothing else from it, since
+    the rest of that file describes who is signed in."""
+    try:
+        data = json.loads((cli_home.parent / ".claude.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    return servers if isinstance(servers, dict) else {}
 
 
 @dataclass
 class BackupResult:
     path: Path
-    verified: bool
-    findings: list[str]
+    files: int
+    total_bytes: int
 
 
 def run_backup(
-    parent: Path = DOWNLOADS,
-    items: list[BackupItem] | None = None,
+    account: storage.Account,
+    tally: storage.Tally,
+    who: dict,
+    app_support: Path,
+    cli_home: Path,
+    parent: Path | None = None,
     progress: ProgressFn | None = None,
-    current_account: str | None = None,
-) -> Path:
-    """Copy `items` into a fresh timestamped folder under `parent`."""
-    return run_backup_verified(parent, items, progress, current_account).path
-
-
-def run_backup_verified(
-    parent: Path = DOWNLOADS,
-    items: list[BackupItem] | None = None,
-    progress: ProgressFn | None = None,
-    current_account: str | None = None,
 ) -> BackupResult:
-    """Copy `items`, then confirm every one of them arrived intact.
+    """Copy everything belonging to `account` into a new folder, then verify it.
 
-    Verification is the point: the sync step is only worth running once there is
-    a backup that is known good, so the file counts and byte totals of each item
-    are compared against the source before the result is reported as verified.
+    The manifest is written last, after every file has been checked against its
+    source, so a folder with a manifest is a complete backup by construction.
+    If anything goes wrong the half-made folder is removed and nothing else has
+    been touched.
     """
-    if items is None:
-        items = backup_items()
-    if not items:
-        raise safety.SafetyError("Nothing to back up — no Claude storage found.")
+    parent = parent or DOWNLOADS
+    items = items_for(account.uuid, app_support, cli_home)
+    if not any(item.rel.startswith("account/") for item in items):
+        raise SafetyError("This account has nothing on this Mac to back up yet.")
+
+    if progress:
+        progress(0, 0, "Listing files…")
+    index: dict[str, int] = {}
+    for item in items:
+        for path in _files(item.src):
+            rel = item.rel if path == item.src else f"{item.rel}/{path.relative_to(item.src).as_posix()}"
+            index[rel] = path.stat().st_size
+    total = sum(index.values())
 
     parent.mkdir(parents=True, exist_ok=True)
-    safety.require_free_space(parent, total_size(items))
-
-    dest = _unique_destination(parent)
+    safety.require_free_space(parent, total)
+    dest = _destination(parent)
     dest.mkdir()
+    try:
+        for number, item in enumerate(items, start=1):
+            if progress:
+                progress(number, len(items), item.label)
+            _clone(item.src, dest / item.rel)
 
-    for index, item in enumerate(items, start=1):
+        servers = _cli_mcp_servers(cli_home)
+        if servers:
+            payload = json.dumps({"mcpServers": servers}, indent=2)
+            safety.write_atomic(dest / "cli" / MCP_FILE, payload)
+            index[f"cli/{MCP_FILE}"] = (dest / "cli" / MCP_FILE).stat().st_size
+
         if progress:
-            progress(index, len(items), item.label)
-        _clone(item.src, dest / item.rel)
+            progress(0, 0, "Checking the copy…")
+        damaged = [
+            rel for rel, size in index.items()
+            if not (dest / rel).is_file() or (dest / rel).stat().st_size != size
+        ]
+        if damaged:
+            raise SafetyError(
+                f"The copy did not match the original ({len(damaged)} file(s), "
+                f"e.g. {damaged[0]}). Nothing was changed."
+            )
 
-    findings: list[str] = []
-    verified = True
-    for item in items:
-        ok, detail = safety.verify_copy(item.src, dest / item.rel)
-        findings.append(("OK   " if ok else "FAIL ") + detail)
-        verified = verified and ok
-
-    manifest = {
-        "createdAt": datetime.now().astimezone().isoformat(),
-        "currentAccount": current_account,
-        "contents": [item.rel for item in items],
-        "verified": verified,
-        "verification": findings,
-        "sourceRoots": {
-            "appSupport": str(storage.APP_SUPPORT),
-            "cliHome": str(storage.CLI_HOME),
-        },
-    }
-    safety.write_atomic(dest / "manifest.json", json.dumps(manifest, indent=2))
-    return BackupResult(path=dest, verified=verified, findings=findings)
+        manifest = {
+            "format": FORMAT,
+            "version": VERSION,
+            "createdAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "machine": socket.gethostname(),
+            "account": {"uuid": account.uuid, **who},
+            "workspaces": [org.uuid for org in account.orgs],
+            "tally": {"chats": tally.chats, "scheduled": tally.scheduled, "cowork": tally.cowork},
+            "files": index,
+        }
+        safety.write_atomic(dest / MANIFEST, json.dumps(manifest, indent=1))
+    except BaseException:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
+    return BackupResult(path=dest, files=len(index), total_bytes=sum(index.values()))

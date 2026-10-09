@@ -16,8 +16,11 @@ NEW = "22222222-2222-4222-8222-222222222222"
 OLD_ORG = "33333333-3333-4333-8333-333333333333"
 NEW_ORG = "44444444-4444-4444-8444-444444444444"
 
+# Stands in for the sign-in tokens Claude keeps. It must never reach a backup.
+SECRET = "sk-ant-oat01-NEVER-COPY-THIS"
 
-def write_session(path: Path, session_id: str, cli_session_id: str, title: str) -> None:
+
+def write_session(path: Path, session_id: str, cli_session_id: str, title: str, **extra) -> None:
     path.write_text(
         json.dumps(
             {
@@ -26,6 +29,7 @@ def write_session(path: Path, session_id: str, cli_session_id: str, title: str) 
                 "cwd": "/tmp/project",
                 "title": title,
                 "isArchived": False,
+                **extra,
             }
         )
     )
@@ -43,24 +47,39 @@ def storage_root(tmp_path: Path) -> Path:
 
     old_code = code / OLD / OLD_ORG
     old_code.mkdir(parents=True)
-    for i in range(3):
+    for i in range(2):
         write_session(
             old_code / f"local_old{i}.json", f"old{i}", f"cli-old{i}", f"Old session {i}"
         )
+    write_session(
+        old_code / "local_old2.json", "old2", "cli-old2", "Nightly check (every 20 min)",
+        scheduledTaskId="nightly",
+    )
     (old_code / "archived-sessions.idx").write_text(
         json.dumps({"v": 1, "archived": ["local_old0"]})
     )
-    # Account-scoped state that must NOT be migrated.
-    (old_code / "scheduled-tasks.json").write_text("{}")
+    (old_code / "scheduled-tasks.json").write_text(json.dumps({
+        "scheduledTasks": [{"id": "nightly", "cronExpression": "*/20 * * * *", "enabled": True}],
+        "recordedSkips": {},
+    }))
 
     old_agent = agent / OLD / OLD_ORG
     old_agent.mkdir(parents=True)
     write_session(old_agent / "local_cw0.json", "cw0", "cli-cw0", "Cowork session")
     (old_agent / "local_cw0").mkdir()
     (old_agent / "local_cw0" / "blob.bin").write_bytes(b"payload")
-    (old_agent / "artifacts.json").write_text(json.dumps({"artifacts": []}))
+    (old_agent / "artifacts.json").write_text(json.dumps([{"id": "art-old", "name": "Old chart"}]))
+    (old_agent / "cowork_settings.json").write_text(json.dumps({"enabledPlugins": ["p1"]}))
+    (old_agent / "agent" / "memory").mkdir(parents=True)
+    (old_agent / "agent" / "memory" / "notes.md").write_text("remember this")
+    # Caches that belong to the machine, not to the history.
     (old_agent / "cowork-gb-cache.json").write_text("{}")
     (old_agent / "rpm").mkdir()
+    (old_agent / "rpm" / "manifest.json").write_text("{}")
+
+    skills = agent / "skills-plugin" / OLD_ORG / OLD / "skills" / "tidy"
+    skills.mkdir(parents=True)
+    (skills / "SKILL.md").write_text("# tidy")
 
     new_code = code / NEW / NEW_ORG
     new_code.mkdir(parents=True)
@@ -69,22 +88,39 @@ def storage_root(tmp_path: Path) -> Path:
     )
     (agent / NEW / NEW_ORG).mkdir(parents=True)
 
-    # A non-account sibling directory the scanner must ignore.
-    (agent / "skills-plugin" / NEW_ORG).mkdir(parents=True)
-
-    (app / "config.json").write_text(json.dumps({"lastKnownAccountUuid": NEW}))
+    # Machine-wide desktop setup.
+    (app / "claude_desktop_config.json").write_text(json.dumps({"mcpServers": {"files": {}}}))
+    (app / "Claude Extensions" / "ext.one").mkdir(parents=True)
+    (app / "Claude Extensions" / "ext.one" / "manifest.json").write_text("{}")
+    # Sign-in state, which must stay out of every backup.
+    (app / "Cookies").write_text(SECRET)
+    (app / "config.json").write_text(
+        json.dumps({"lastKnownAccountUuid": NEW, "oauth:tokenCache": SECRET})
+    )
 
     return app
 
 
 @pytest.fixture
 def cli_root(storage_root: Path) -> Path:
-    """The `~/.claude` counterpart holding CLI transcripts. `cli-old2` is absent on purpose."""
+    """The `~/.claude` counterpart. `cli-old2` has no transcript on purpose."""
     cli = storage_root.parent / "dot-claude"
     projects = cli / "projects" / "-tmp-project"
     projects.mkdir(parents=True)
     for name in ("cli-old0", "cli-old1", "cli-current", "cli-cw0"):
         (projects / f"{name}.jsonl").write_text('{"type":"user"}\n')
     (cli / "settings.json").write_text("{}")
-    (cli / "projects" / "-tmp-project" / "notes.txt").write_text("ignored")
+    (cli / "CLAUDE.md").write_text("Be brief.")
+    (cli / "plugins").mkdir()
+    (cli / "plugins" / "installed_plugins.json").write_text("{}")
+    (cli / "sessions").mkdir()
+    (cli / "sessions" / "123.key").write_text(SECRET)
+    (cli / "telemetry").mkdir()
+    (cli / "telemetry" / "events.json").write_text("[]")
+
+    (cli.parent / ".claude.json").write_text(json.dumps({
+        "oauthAccount": {"accountUuid": NEW, "emailAddress": "new@example.org"},
+        "mcpServers": {"github": {"command": "gh-mcp"}},
+        "numStartups": 7,
+    }))
     return cli

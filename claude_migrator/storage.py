@@ -25,6 +25,10 @@ CODE_TREE = "claude-code-sessions"
 AGENT_TREE = "local-agent-mode-sessions"
 SESSION_TREES = (CODE_TREE, AGENT_TREE)
 
+# Cowork keeps each account's skills here, keyed the other way round:
+# skills-plugin/<org>/<account>/.
+SKILLS_TREE = "skills-plugin"
+
 UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
@@ -46,6 +50,9 @@ class Org:
     agent_sessions: int
     first_activity: float | None
     last_activity: float | None
+    # When the workspace folder itself last changed. Only consulted to pick the
+    # active workspace of an account that has no sessions yet.
+    touched: float | None = None
 
     @property
     def total_sessions(self) -> int:
@@ -104,6 +111,7 @@ def _build_org(account_uuid: str, org_uuid: str, code_dir: Path | None, agent_di
     code_files = _session_files(code_dir)
     agent_files = _session_files(agent_dir)
     stamps = [p.stat().st_mtime for p in code_files + agent_files]
+    folders = [d.stat().st_mtime for d in (code_dir, agent_dir) if d is not None]
     return Org(
         uuid=org_uuid,
         account_uuid=account_uuid,
@@ -113,6 +121,7 @@ def _build_org(account_uuid: str, org_uuid: str, code_dir: Path | None, agent_di
         agent_sessions=len(agent_files),
         first_activity=min(stamps) if stamps else None,
         last_activity=max(stamps) if stamps else None,
+        touched=max(folders) if folders else None,
     )
 
 
@@ -139,7 +148,9 @@ def find_account(root: Path, account_uuid: str) -> Account:
             )
         )
 
-    orgs.sort(key=lambda o: (o.last_activity or 0, o.total_sessions), reverse=True)
+    orgs.sort(
+        key=lambda o: (o.last_activity or 0, o.total_sessions, o.touched or 0), reverse=True
+    )
     return Account(
         uuid=account_uuid,
         orgs=orgs,
@@ -161,3 +172,38 @@ def discover_accounts(root: Path = APP_SUPPORT) -> list[Account]:
 def active_org(account: Account) -> Org | None:
     """The org the app is actually writing to — the most recently touched one."""
     return account.orgs[0] if account.orgs else None
+
+
+@dataclass(frozen=True)
+class Tally:
+    """What an account holds, in the terms a person would count it."""
+
+    chats: int = 0  # Claude Code conversations a person started
+    scheduled: int = 0  # runs of a scheduled task — these pile up fast
+    cowork: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.chats + self.scheduled + self.cowork
+
+
+def tally(account: Account) -> Tally:
+    """Count an account's sessions, telling scheduled-task runs apart from chats.
+
+    A task that runs every twenty minutes leaves a session behind each time, so
+    a raw count can be ten times the number of conversations anyone had.
+    """
+    chats = scheduled = cowork = 0
+    for org in account.orgs:
+        cowork += org.agent_sessions
+        for path in _session_files(org.code_dir):
+            try:
+                data = json.loads(path.read_text())
+            except (OSError, ValueError):
+                chats += 1
+                continue
+            if isinstance(data, dict) and data.get("scheduledTaskId"):
+                scheduled += 1
+            else:
+                chats += 1
+    return Tally(chats=chats, scheduled=scheduled, cowork=cowork)

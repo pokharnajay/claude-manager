@@ -1,23 +1,20 @@
-"""Guard rails shared by the backup and sync steps.
+"""Guard rails shared by backup and import.
 
 Every write this tool performs goes through here. The rules are:
 
-* A file is only ever *created*. Creation uses O_EXCL so that the check and the
-  write are one atomic step — a plain `exists()` test followed by a copy leaves
-  a window in which the desktop app could write the same path and have it
-  silently clobbered.
-* A file that must be rewritten (the archive index) is written to a temporary
-  file and moved into place, so a reader never observes a half-written file.
+* A file is never written in place. It is copied to a temporary file beside
+  its destination and renamed over it, so nothing ever sees half a file.
+* A new file is put in place with an exclusive link, so it can never clobber a
+  file that appeared after the import was planned.
 * Nothing is copied from or to a path that escapes the directory it belongs to.
+* Nothing that was already there is ever deleted.
 """
 
 from __future__ import annotations
 
-import errno
 import os
 import shutil
 import tempfile
-from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -76,55 +73,30 @@ def require_free_space(destination: Path, needed: int, margin: float = 1.15) -> 
 # --------------------------------------------------------------------- writes
 
 
-def copy_file_exclusive(src: Path, dst: Path) -> bool:
-    """Copy `src` to `dst` only if `dst` does not exist. Returns False if it did.
+def place_file(src: Path, dst: Path, replace: bool) -> bool:
+    """Copy `src` to `dst` in one step, keeping its modification time.
 
-    The O_EXCL open is what makes this safe to run while Claude is writing to
-    the same directory: the kernel, not this process, decides who wins, and an
-    existing file is never truncated.
+    With `replace` False the copy only lands if `dst` still does not exist, and
+    False is returned if it does. With `replace` True an existing file is
+    swapped for the copy atomically.
     """
     dst.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        return False
-    except OSError as exc:
-        if exc.errno == errno.EEXIST:
-            return False
-        raise
+    fd, temp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".migrator", dir=dst.parent)
+    temp = Path(temp_name)
     try:
         with os.fdopen(fd, "wb") as out, open(src, "rb") as source:
             shutil.copyfileobj(source, out)
-    except BaseException:
-        # Never leave a half-written file behind for the app to read.
-        dst.unlink(missing_ok=True)
-        raise
-    shutil.copystat(src, dst)
-    return True
-
-
-def copy_tree_exclusive(src: Path, dst: Path) -> bool:
-    """Copy a directory only if the destination does not exist.
-
-    Built in a sibling temporary directory and moved into place, so a reader
-    never sees a partially populated session folder.
-    """
-    if dst.exists():
-        return False
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=".migrator-", dir=dst.parent))
-    target = staging / dst.name
-    try:
-        shutil.copytree(src, target, symlinks=True)
+        shutil.copystat(src, temp)
+        if replace:
+            os.replace(temp, dst)
+            return True
         try:
-            os.rename(target, dst)
-        except OSError as exc:
-            if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
-                return False  # the app created it first; leave its copy alone
-            raise
+            os.link(temp, dst)
+        except FileExistsError:
+            return False
+        return True
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
-    return True
+        temp.unlink(missing_ok=True)
 
 
 def write_atomic(path: Path, payload: str) -> None:
@@ -140,47 +112,6 @@ def write_atomic(path: Path, payload: str) -> None:
     except BaseException:
         Path(temp_name).unlink(missing_ok=True)
         raise
-
-
-# --------------------------------------------------------------- verification
-
-
-@dataclass(frozen=True)
-class TreeStats:
-    files: int
-    total_bytes: int
-
-
-def measure(path: Path) -> TreeStats:
-    if path.is_file():
-        return TreeStats(files=1, total_bytes=path.stat().st_size)
-    files = 0
-    total = 0
-    for item in path.rglob("*"):
-        if item.is_file() and not item.is_symlink():
-            files += 1
-            try:
-                total += item.stat().st_size
-            except OSError:
-                pass
-    return TreeStats(files=files, total_bytes=total)
-
-
-def verify_copy(src: Path, dst: Path) -> tuple[bool, str]:
-    """Confirm a backup landed intact before it is relied on."""
-    if not dst.exists():
-        return False, f"{dst.name} is missing from the backup"
-    source = measure(src)
-    copied = measure(dst)
-    if copied.files < source.files:
-        return False, (
-            f"{dst.name}: {copied.files} of {source.files} files copied"
-        )
-    if copied.total_bytes < source.total_bytes:
-        return False, (
-            f"{dst.name}: {copied.total_bytes} of {source.total_bytes} bytes copied"
-        )
-    return True, f"{dst.name}: {copied.files} files, {copied.total_bytes} bytes"
 
 
 # ---------------------------------------------------------------------- lock
