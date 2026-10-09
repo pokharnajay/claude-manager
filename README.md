@@ -46,6 +46,20 @@ has a **Quit Claude** button, and it notices on its own when Claude has gone.
 </details>
 
 <details>
+<summary>Make it a Mac app</summary>
+
+```bash
+.venv/bin/pip install pyinstaller
+.venv/bin/python packaging/build.py --install
+```
+
+Builds a self-contained `Claude Migrator.app` (Python and Qt inside, about
+75 MB) and puts it in `/Applications`. Run it again after changing the code to
+replace the installed copy.
+
+</details>
+
+<details>
 <summary>If the first run fails</summary>
 
 Delete the `.venv` folder and try again:
