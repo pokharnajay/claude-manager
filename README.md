@@ -1,202 +1,189 @@
 <div align="center">
 
-# Claude Migrator
+<img src="docs/icon.png" width="112" alt="Claude Manager icon">
 
-**Switching Claude accounts hides your history. Take it with you.**
+# Claude Manager
 
-A small macOS app with two buttons: back up one account, import into another.
+**Run several Claude desktop accounts side by side, and move chats between them.**
 
-![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)
-![Platform](https://img.shields.io/badge/macOS-11%2B-black?style=flat-square)
-![Python](https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-124%20passing-brightgreen?style=flat-square)
+A free macOS app: one Claude window for work, one for personal, one for a client.
+Each runs separately with its own account at the same time, and your chats move from one to another in a click.
 
-<img src="docs/screenshot.png" width="680" alt="Claude Migrator window with Back Up and Import">
+[![Download for macOS](https://img.shields.io/badge/Download-Claude--Manager.dmg-c96442?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/pokharnajay/claude-manager/releases/latest/download/Claude-Manager.dmg)
+
+![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black?style=flat-square)
+![Apple Silicon and Intel](https://img.shields.io/badge/Apple%20Silicon%20%2B%20Intel-universal-555?style=flat-square)
+![License MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)
+[![Tests](https://img.shields.io/github/actions/workflow/status/pokharnajay/claude-manager/tests.yml?branch=main&label=tests&style=flat-square)](https://github.com/pokharnajay/claude-manager/actions/workflows/tests.yml)
+
+<img src="docs/screenshots/instances.png" width="720" alt="Claude Manager listing three Claude instances, each with its own account">
 
 </div>
 
 ---
 
-## Run it
+## Install
 
-```bash
-git clone https://github.com/pokharnajay/claude-migrator.git
-cd claude-migrator
-python3 app.py
-```
+1. **[Download Claude-Manager.dmg](https://github.com/pokharnajay/claude-manager/releases/latest/download/Claude-Manager.dmg)** (one app for Apple Silicon and Intel Macs, macOS 13 or newer).
+2. Open it and drag **Claude Manager** onto **Applications**.
+3. Open Claude Manager from Applications.
 
-That is the whole installation.
+**The first time only**, macOS says it can't check the app for malware, because
+it isn't signed with a paid Apple Developer ID. To allow it:
 
-The first run takes about a minute: it creates a `.venv` inside the folder,
-installs PySide6 into it, and starts the window. Every run after that opens
-immediately. Nothing is installed into your system Python.
+- **macOS 15 and newer:** click **Done**, open **System Settings › Privacy & Security**,
+  scroll down to *"Claude Manager" was blocked*, click **Open Anyway**, and confirm.
+- **macOS 13 and 14:** right-click the app in Applications, choose **Open**, then **Open** again.
 
-**Back Up and Import stay off while the Claude desktop app is running**,
-because Claude holds these files open and rewrites them as it goes. The window
-has a **Quit Claude** button, and it notices on its own when Claude has gone.
+After that it opens like any other app. If you'd rather check what you're running first,
+the whole source is here, and you can [build the app yourself](#build-it-yourself).
 
-<details>
-<summary>Requirements</summary>
+You also need the [Claude desktop app](https://claude.ai/download) installed.
 
-- macOS 11 or newer
-- Python 3.10+ — `python3 --version` to check. macOS ships one; if it is too
-  old, `brew install python` or grab it from [python.org](https://www.python.org/downloads/macos/).
-- About 150 MB of disk for the `.venv`
+## What it does
 
-</details>
+### Instances: several Claude accounts at once
 
-<details>
-<summary>Make it a Mac app</summary>
+Every **instance** is a separate copy of the Claude desktop app with its own
+sign-in, chats and settings, running at the same time as the others.
 
-```bash
-.venv/bin/pip install pyinstaller
-.venv/bin/python packaging/build.py --install
-```
+- **New instance**: name it (e.g. *Work*), press **Start**, and sign in to any account.
+- See at a glance which instances are **running** and which **account** each one is signed in to.
+- **Start**, **Show**, **Stop** and **Rename** each one from Claude Manager.
+- Each instance also appears in `~/Applications` with its own badge, so Spotlight and the Dock can open it directly.
 
-Builds a self-contained `Claude Migrator.app` (Python and Qt inside, about
-75 MB) and puts it in `/Applications`. Run it again after changing the code to
-replace the installed copy.
+Your normal Claude app stays as it is and shows up as **Claude (main)**.
 
-</details>
+> All instances share `~/.claude`, so your Claude Code settings, skills, plugins and
+> `CLAUDE.md` are the same everywhere. Chats, Cowork and desktop settings are kept per instance.
 
-<details>
-<summary>If the first run fails</summary>
+### Migrate: move chats from one account to another
 
-Delete the `.venv` folder and try again:
+<img src="docs/screenshots/migrate.png" width="720" alt="The Migrate page: pick an instance on the left and one on the right">
 
-```bash
-rm -rf .venv
-python3 app.py
-```
+Pick an instance on the **left** and one on the **right**, then press **Migrate**.
+The left account's chats, Cowork sessions, scheduled tasks and desktop setup are
+added to the right one.
 
-</details>
+- **Nothing on the right is removed.** Its own chats stay, and the left side's are added.
+- **No chat is ever doubled.** A chat both sides have is kept once, in its newest version.
+  Migrate 1 → 2, keep chatting in 2, then migrate 2 → 1: account 1 gets the newer
+  turns, and nothing appears twice.
+- **The right side is backed up first.** Before anything changes, its whole account is
+  saved to `~/Downloads`, so you can always go back.
 
-## Moving to another account
+Both instances must be stopped while migrating (Claude keeps these files open);
+Claude Manager offers to stop them for you.
 
-1. Signed in to the account you are leaving, quit Claude and press **Back Up**.
-   You get `~/Downloads/claude-app-backup-<timestamp>/`.
-2. Open Claude, sign out, sign in to the other account, and quit Claude again.
-   The window picks up the new account by itself.
-3. Press **Import…** and choose that folder. You see what will be added before
-   anything happens.
+### Backups
 
-Open Claude and the chats are in the sidebar.
+The **Backups in Downloads** list shows every backup Claude Manager made, with:
 
-The old account was signed in on this Mac before, but you never backed it up?
-Its history is still on disk. **Back up another account on this Mac…** backs it
-up without signing in to it.
+- **Import into…** adds a backup to the instance on the right, under the same rules as Migrate.
+- **Show in Finder**.
+- **Delete** removes it permanently.
 
-To move to another Mac, copy the backup folder across and import it there.
+**Back up** saves the left instance on its own, e.g. to move it to another Mac
+(copy the folder across and import it there).
 
-## What a backup holds
-
-| | |
-|---|---|
-| **Chats** | Claude Code and Cowork conversations, which ones are archived, and the transcripts they need to open |
-| **Cowork** | Memory, plugins, settings and artifacts |
-| **Scheduled tasks** | The tasks themselves and their prompts |
-| **Setup** | Desktop MCP servers and extensions; `~/.claude` settings, `CLAUDE.md`, plugins, skills, agents and commands; MCP servers from `~/.claude.json` |
-
-Left out on purpose: sign-in state and tokens, caches, and the multi-gigabyte
-VM images Claude downloads again by itself. A backup is checked file by file
-against the original before it is called done.
-
-Copies are APFS clones, so even gigabytes of transcripts take seconds and almost
-no extra disk until something changes.
-
-The window counts runs of scheduled tasks separately from chats. A task that
-runs every twenty minutes leaves a session behind each time, so a raw count
-can be ten times the number of conversations you actually had.
-
-## How import decides
+## How migrating decides
 
 One rule covers every file:
 
-- **Not here yet** → added.
-- **Here already** → replaced only if the backup's copy is newer; kept if the
-  one here is newer.
+- **Not there yet** → added.
+- **There already** → replaced only if the incoming copy is newer; kept if the one there is newer.
 
-A chat is matched by its session file, so **importing the same backup twice
-changes nothing the second time, and no chat is ever doubled.** A chat you
-carried on after importing it keeps your newer turns.
+A chat is matched by its session file, so migrating or importing twice changes
+nothing the second time. "Newer" means newer contents, not a newer file date: a
+chat is judged by when it last had a message (Claude rewrites chat files on
+sign-in without changing the conversation), a Cowork chat's folder follows its
+chat, and a transcript, which only ever grows, is judged by its length.
 
-The archive list, Cowork's artifacts and scheduled tasks are merged, not
-replaced. MCP servers are added to `~/.claude.json` unless one of the same
-name is already there.
+A chat you deleted on the right stays deleted, unless the left side shows you
+carried it on after deleting it. The archive list, Cowork's artifacts and
+scheduled tasks are merged, not replaced.
 
-A backup of another account goes into the signed-in account's active
-workspace, which is the one Claude shows. A backup of the signed-in account
-itself goes back where it came from.
+## What it will never do
 
-## What it will not do
-
-- **Never deletes anything.** Nothing already in the account is removed,
-  including chats the backup does not have.
-- **Never loses what it replaces.** Anything an import changes is first saved
-  to `~/Downloads/claude-import-undo-<timestamp>/` at its original path.
-- **Never half-writes.** Every file is written beside its destination and
-  renamed into place.
-- **Never touches sign-in.** Claude's account config, tokens and cookies are not
-  backed up and never written.
-- **Never trusts a backup folder.** It is checked against its own manifest
-  before import: every file must be present at its recorded size, and any path
-  that points outside the folder is refused.
-- **Runs once at a time**, enforced by a lock that reclaims itself after a
-  crash.
+- **Never deletes a chat** or anything else already in an account.
+- **Never loses what it replaces:** the right side is backed up to Downloads before every migration.
+- **Never half-writes:** every file is written beside its destination and renamed into place.
+- **Never touches sign-in:** Claude's tokens, cookies and account config are never copied or written.
+- **Never trusts a backup folder:** each one is checked against its own manifest before
+  import, and any path pointing outside it is refused.
+- **Never deletes outside Downloads:** **Delete** only removes Claude Manager's own backup folders there.
 
 ## Privacy
 
-Everything happens on your Mac. The app makes no network requests — there is no
-networking code in it. Account e-mails are read from your own local files purely
-to label accounts in the window.
+Everything happens on your Mac. Claude Manager makes no network requests; there
+is no networking code in it. Account e-mails are read from Claude's own local
+files only to label the instances.
 
-The one time anything is downloaded is the first run, when `pip` fetches
-PySide6 from PyPI.
+## FAQ
 
-## How it is put together
+**Is this made by Anthropic?** No. It's an independent open-source tool. It runs
+the official Claude desktop app; it doesn't change or patch it.
 
-| Module | Responsibility |
-|---|---|
-| [`app.py`](app.py) | Entry point — bootstraps the environment, opens the window |
-| [`storage.py`](claude_migrator/storage.py) | Finds accounts, workspaces and the signed-in account; counts chats |
-| [`identity.py`](claude_migrator/identity.py) | Resolves an account UUID to an e-mail and name |
-| [`backup.py`](claude_migrator/backup.py) | Makes and checks a backup folder |
-| [`restore.py`](claude_migrator/restore.py) | Validates a backup, plans an import, carries it out |
-| [`safety.py`](claude_migrator/safety.py) | Every write — containment, space, atomic placement, locking |
-| [`ui.py`](claude_migrator/ui.py) | The window |
+**An instance shows "Account a1b2c3d4" instead of an e-mail.** Newer Claude versions
+don't store the e-mail on disk. Click **Name this account…** and type it once.
+
+**Why does a running instance show the normal Claude icon in the Dock?** Claude
+sets its own Dock icon while it runs. The badged icon is on the instance's app in
+`~/Applications`, which is what Spotlight and a pinned Dock shortcut use.
+
+**Can I rename the main Claude app?** No: only instances made in Claude Manager.
+
+**Where is everything?** Instance apps: `~/Applications`. Instance data:
+`~/Library/Application Support/Claude Instances`. Backups: `~/Downloads/claude-app-backup-…`.
+
+**How do I remove an instance?** Stop it, then delete its app from `~/Applications`
+and its folder from `~/Library/Application Support/Claude Instances`.
+
+## Build it yourself
+
+```bash
+git clone https://github.com/pokharnajay/claude-manager.git
+cd claude-manager
+python3 app.py          # first run sets up a .venv with PySide6, then opens the window
+```
+
+Make the app and the disk image:
+
+```bash
+.venv/bin/pip install pyinstaller dmgbuild
+.venv/bin/python packaging/build.py --dmg       # dist/Claude Manager.app and dist/Claude-Manager.dmg
+.venv/bin/python packaging/build.py --install   # or put the app straight into /Applications
+```
+
+Needs Python 3.10+ and the Xcode command line tools (`xcode-select --install`) for the small Swift launcher.
+
+Run the tests (they never touch real Claude data; everything is built in a temp folder):
 
 ```bash
 .venv/bin/pip install pytest
-QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q    # 124 tests
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q
 ```
 
-Tests never touch real Claude data. They build a synthetic storage tree in a
-temp directory, including a planted token that must never reach a backup and
-damaged backups the importer has to refuse.
+<details>
+<summary>How it is put together</summary>
 
-## Troubleshooting
+| Module | Responsibility |
+|---|---|
+| [`app.py`](app.py) | Entry point: bootstraps the environment, opens the window |
+| [`instances.py`](claude_migrator/instances.py) | Finds, starts, stops, creates and renames instances |
+| [`launcher/main.swift`](claude_migrator/launcher/main.swift) | The tiny app inside each instance: opens Claude with its own data folder |
+| [`instances_ui.py`](claude_migrator/instances_ui.py) | The window: Instances, Migrate & Backups |
+| [`transfer.py`](claude_migrator/transfer.py) | Migrate and import, with the automatic backup first |
+| [`saved.py`](claude_migrator/saved.py) | The backups list in Downloads |
+| [`storage.py`](claude_migrator/storage.py) | Accounts, workspaces and chat counts |
+| [`identity.py`](claude_migrator/identity.py), [`leveldb.py`](claude_migrator/leveldb.py) | Which e-mail belongs to which account |
+| [`backup.py`](claude_migrator/backup.py), [`restore.py`](claude_migrator/restore.py) | Making, checking and importing backups |
+| [`safety.py`](claude_migrator/safety.py) | Every write: containment, free space, atomic placement, locking |
 
-**`python3: command not found`** — install Python from
-[python.org](https://www.python.org/downloads/macos/) or with `brew install python`.
+</details>
 
-**The buttons are greyed out** — Claude is still running. Press **Quit Claude**,
-or quit it yourself (⌘Q, and check it is not in the Dock).
+## License
 
-**"That is not a Claude Migrator backup"** — choose the
-`claude-app-backup-…` folder itself, not `Downloads` and not a folder inside it.
+MIT. See [LICENSE](LICENSE).
 
-**"The backup is incomplete"** — a file was removed or changed since the backup
-was made, often by a partial copy between Macs. Copy the folder again, or make a
-new backup.
-
-**"Made by an older version"** — folders named `claude-backup-…` come from the
-previous version of this app. Make a new backup with **Back Up**.
-
-**Imported chats open empty** — the chat came back but its transcript in
-`~/.claude/projects` was already gone when the backup was made.
-
-## Licence
-
-MIT — see [LICENSE](LICENSE).
-
-Not affiliated with Anthropic.
+Claude is a trademark of Anthropic. This project is not affiliated with or endorsed by Anthropic.

@@ -23,6 +23,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import leveldb
+
 UUID_PATTERN = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 )
@@ -181,8 +183,14 @@ def _from_electron_stores(app_support: Path) -> dict[str, Identity]:
                 data = path.read_bytes()
             except OSError:
                 continue
-            for uuid, identity in _scan_blob(data).items():
-                found.setdefault(uuid, identity)
+            # A compacted LevelDB table keeps most blocks Snappy-compressed,
+            # so its raw bytes hide what an uncompressed read shows.
+            blobs = [data]
+            if path.suffix == ".ldb":
+                blobs += list(leveldb.data_blocks(data))
+            for blob in blobs:
+                for uuid, identity in _scan_blob(blob).items():
+                    found.setdefault(uuid, identity)
     return found
 
 

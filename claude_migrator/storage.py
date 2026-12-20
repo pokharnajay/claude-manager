@@ -86,9 +86,10 @@ def current_account_uuid(root: Path = APP_SUPPORT) -> str | None:
     """The account the desktop app is signed in to, per its own config."""
     config = root / "config.json"
     try:
-        value = json.loads(config.read_text()).get("lastKnownAccountUuid")
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(config.read_bytes())
+    except (OSError, ValueError):  # missing, half-written, not UTF-8, not JSON
         return None
+    value = data.get("lastKnownAccountUuid") if isinstance(data, dict) else None
     return value if isinstance(value, str) and is_uuid(value) else None
 
 
@@ -187,6 +188,23 @@ class Tally:
         return self.chats + self.scheduled + self.cowork
 
 
+_SCHEDULED_KEY = b'"scheduledTaskId"'
+_SCHEDULED_VALUE = re.compile(rb'\s*:\s*(null|false|""|")')
+
+
+def _scheduled_quick(raw: bytes) -> int | None:
+    """1 or 0 when the bytes alone settle whether this session is a scheduled
+    run, None when only a full parse can (the key appears more than once, or
+    oddly). Inside a JSON string the key's quotes are escaped, so it does not
+    match there."""
+    if raw.count(_SCHEDULED_KEY) != 1:
+        return None
+    found = _SCHEDULED_VALUE.match(raw, raw.find(_SCHEDULED_KEY) + len(_SCHEDULED_KEY))
+    if found is None:
+        return None
+    return 1 if found.group(1) == b'"' else 0
+
+
 def tally(account: Account) -> Tally:
     """Count an account's sessions, telling scheduled-task runs apart from chats.
 
@@ -198,7 +216,18 @@ def tally(account: Account) -> Tally:
         cowork += org.agent_sessions
         for path in _session_files(org.code_dir):
             try:
-                data = json.loads(path.read_text())
+                raw = path.read_bytes()
+                # A session file can run to megabytes; only one naming a
+                # scheduled task needs reading in full to be sure.
+                if b"scheduledTaskId" not in raw:
+                    chats += 1
+                    continue
+                quick = _scheduled_quick(raw)
+                if quick is not None:
+                    scheduled += quick
+                    chats += 1 - quick
+                    continue
+                data = json.loads(raw)
             except (OSError, ValueError):
                 chats += 1
                 continue

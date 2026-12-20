@@ -247,7 +247,7 @@ def test_picking_a_folder_that_is_not_a_backup_explains_why(qt_app, window, tmp_
     (tmp_path / "Photos").mkdir()
     window._plan_import(tmp_path / "Photos")
     settle(qt_app, window)
-    assert "not a Claude Migrator backup" in window.status.text()
+    assert "not a Claude Manager backup" in window.status.text()
     assert window.status.property("error") is True
     assert window.backup_button.isEnabled(), "a refused import must not leave the window stuck"
 

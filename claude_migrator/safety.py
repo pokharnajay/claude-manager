@@ -7,11 +7,13 @@ Every write this tool performs goes through here. The rules are:
 * A new file is put in place with an exclusive link, so it can never clobber a
   file that appeared after the import was planned.
 * Nothing is copied from or to a path that escapes the directory it belongs to.
-* Nothing that was already there is ever deleted.
+* Nothing that was already there is deleted. (Import sets aside one kind of
+  file, a stale deletion marker, and saves it first.)
 """
 
 from __future__ import annotations
 
+import fcntl
 import os
 import shutil
 import tempfile
@@ -118,7 +120,11 @@ def write_atomic(path: Path, payload: str) -> None:
 
 
 class SingleInstance:
-    """Stops two copies of the tool from writing at the same time."""
+    """Stops two copies of the tool from writing at the same time.
+
+    An flock on the lock file, held while the app runs. The system drops it
+    the moment the process ends, however it ends (crash, force quit, power
+    loss), so a leftover file can never keep the app from starting."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -126,32 +132,19 @@ class SingleInstance:
 
     def __enter__(self) -> SingleInstance:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            self._fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
-            os.write(self._fd, str(os.getpid()).encode())
-        except FileExistsError:
-            if self._stale():
-                self.path.unlink(missing_ok=True)
-                return self.__enter__()
-            raise SafetyError(
-                "Another copy of Claude Migrator is already running."
-            ) from None
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            raise SafetyError("Another copy of Claude Manager is already running.") from None
+        os.ftruncate(fd, 0)
+        os.write(fd, str(os.getpid()).encode())
+        self._fd = fd
         return self
-
-    def _stale(self) -> bool:
-        try:
-            pid = int(self.path.read_text().strip())
-        except (OSError, ValueError):
-            return True
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        except PermissionError:
-            return False
-        return False
 
     def __exit__(self, *exc_info: object) -> None:
         if self._fd is not None:
+            fcntl.flock(self._fd, fcntl.LOCK_UN)
             os.close(self._fd)
-        self.path.unlink(missing_ok=True)
+            self._fd = None

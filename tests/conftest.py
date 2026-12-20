@@ -8,6 +8,16 @@ from pathlib import Path
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def private_downloads(tmp_path_factory, monkeypatch) -> Path:
+    """No test may write to the real ~/Downloads."""
+    from claude_migrator import backup
+
+    folder = tmp_path_factory.mktemp("Downloads")
+    monkeypatch.setattr(backup, "DOWNLOADS", folder)
+    return folder
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 # Synthetic identifiers. Nothing here corresponds to a real account.
@@ -29,6 +39,8 @@ def write_session(path: Path, session_id: str, cli_session_id: str, title: str, 
                 "cwd": "/tmp/project",
                 "title": title,
                 "isArchived": False,
+                # Every real session file carries this; import judges age by it.
+                "lastActivityAt": 1_790_000_000_000,
                 **extra,
             }
         )

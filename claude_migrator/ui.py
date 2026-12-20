@@ -11,7 +11,9 @@ and for a different account signing in, so there is nothing to refresh by hand.
 
 from __future__ import annotations
 
+import os
 import subprocess
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -33,7 +35,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import backup, identity, restore, safety, storage
+from . import backup, identity, instances, restore, safety, storage
 from .identity import Identity
 from .safety import SafetyError
 from .storage import Account, Tally
@@ -42,9 +44,6 @@ ACCENT = "#c96442"
 
 # How often to look for Claude quitting or a different account signing in.
 POLL_MS = 2000
-
-CLAUDE_BINARY_SUFFIX = "Claude.app/Contents/MacOS/Claude"
-
 
 def human_bytes(size: int) -> str:
     value = float(size)
@@ -70,19 +69,43 @@ def describe_tally(tally: Tally) -> str:
     return " · ".join(parts)
 
 
-def claude_is_running() -> bool:
-    """True when the desktop app currently has the session files open.
+def plan_lines(plan: restore.ImportPlan) -> list[str]:
+    """What an import will do, one line per kind of change."""
+    lines = []
+    for kind, noun in (("chat", "chat"), ("cowork", "Cowork chat")):
+        added, updated = plan.count(kind, False), plan.count(kind, True)
+        if added:
+            lines.append(f"{added} {noun}{'s' if added != 1 else ''} to add")
+        if updated:
+            lines.append(f"{updated} {noun}{'s' if updated != 1 else ''} to update with a newer copy")
+    files = plan.count("file", False) + plan.count("file", True)
+    if files:
+        lines.append(f"{files} other file{'s' if files != 1 else ''} — transcripts, settings, plugins, skills")
+    if plan.writes:
+        lines.append(f"{len(plan.writes)} list{'s' if len(plan.writes) != 1 else ''} to merge — "
+                     + ", ".join(sorted({w.label for w in plan.writes})))
+    if plan.kept_newer:
+        lines.append(f"{plan.kept_newer} item{'s' if plan.kept_newer != 1 else ''} kept, because the copy here is newer")
+    if plan.undeleted:
+        lines.append(f"{plan.undeleted} chat{'s' if plan.undeleted != 1 else ''} you deleted here but "
+                     f"carried on elsewhere since come{'s' if plan.undeleted == 1 else ''} back")
+    if plan.deleted_here:
+        lines.append(f"{plan.deleted_here} chat{'s' if plan.deleted_here != 1 else ''} you deleted here stay{'s' if plan.deleted_here == 1 else ''} deleted")
+    return lines
 
-    Matched on the executable path reported by `ps`: `pgrep -x Claude` never
-    matches it, and `pgrep -f` on the same path silently fails to. Requiring the
-    path to *end* with the binary name excludes `Claude Helper` and the CLI.
+
+def claude_is_running() -> bool:
+    """True when the main Claude instance has its session files open.
+
+    Only the main instance counts here: other instances keep their data in
+    folders of their own, so they can run while the main one is backed up.
     """
-    result = subprocess.run(["ps", "-Ao", "comm="], capture_output=True, text=True)
-    if result.returncode != 0:
-        return False
-    return any(
-        line.strip().endswith(CLAUDE_BINARY_SUFFIX) for line in result.stdout.splitlines()
-    )
+    return main_claude_pid() is not None
+
+
+def main_claude_pid() -> int | None:
+    main = instances.main_instance()
+    return (instances.running_instances(main.data_dir) or {}).get(main.key)
 
 
 # --------------------------------------------------------------------------- work
@@ -181,6 +204,146 @@ def _blurb(text: str, lines: int = 3) -> QLabel:
     label.setMinimumHeight(label.fontMetrics().lineSpacing() * lines + 2)
     label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
     return label
+
+
+def stylesheet(dark: bool) -> str:
+    """The look shared by every tab."""
+    # Apple's system greys: the window behind, cards a step lighter on top.
+    window_bg = "#1c1c1e" if dark else "#f2f2f7"
+    surface = "#2c2c2e" if dark else "#ffffff"
+    border = "#3a3a3c" if dark else "#e3e3e6"
+    muted = "#8e8e93" if dark else "#6e6e73"
+    log_bg = "#161618" if dark else "#f2f2f7"
+    # Buttons need more contrast than the cards, or a disabled one reads as
+    # a line of plain text rather than a control that is switched off.
+    button_bg = "#3a3a3c" if dark else "#ffffff"
+    button_border = "#4a4a4d" if dark else "#c8c6c2"
+    # A disabled button has to be unmistakably recessed. Made too close to
+    # the enabled fill, it invites a click that does nothing at all.
+    button_off_bg = "#242426" if dark else "#f4f3f1"
+    button_off_border = "#2e2e30" if dark else "#e4e2de"
+    button_off_text = "#636366" if dark else "#b0ada9"
+
+    return f"""
+            QWidget {{
+                font-family: '.AppleSystemUIFont', 'Helvetica Neue', Helvetica;
+                font-size: 13px;
+            }}
+            #title {{ font-size: 21px; font-weight: 600; }}
+            #muted {{ color: {muted}; }}
+            #eyebrow {{
+                font-size: 10px; font-weight: 700; color: {muted}; letter-spacing: 1.1px;
+            }}
+            #accountName {{ font-size: 16px; font-weight: 600; }}
+            #cardTitle {{ font-size: 15px; font-weight: 600; }}
+            #status {{ color: {muted}; }}
+            #status[error="true"] {{ color: {ACCENT}; }}
+            #card {{
+                background: {surface}; border: 1px solid {border}; border-radius: 12px;
+            }}
+            #banner {{
+                background: rgba(201,100,66,0.12);
+                border: 1px solid rgba(201,100,66,0.35);
+                border-radius: 8px;
+            }}
+            #bannerText {{ color: {ACCENT}; }}
+            #log {{
+                background: {log_bg}; border: 1px solid {border};
+                border-radius: 10px; padding: 10px; color: {muted};
+            }}
+            QPushButton {{
+                background: {button_bg};
+                border: 1px solid {button_border};
+                border-radius: 7px;
+                padding: 7px 16px;
+                font-weight: 500;
+            }}
+            QPushButton:hover {{ border-color: {ACCENT}; }}
+            QPushButton:pressed {{ background: {button_off_bg}; }}
+            QPushButton#primary {{
+                background: {ACCENT}; border: 1px solid {ACCENT};
+                color: white; font-weight: 600; padding: 9px 22px;
+            }}
+            QPushButton#primary:hover {{ background: #b5573a; border-color: #b5573a; }}
+            QPushButton:disabled, QPushButton#primary:disabled {{
+                color: {button_off_text};
+                background: {button_off_bg};
+                border: 1px solid {button_off_border};
+                font-weight: 400;
+            }}
+            QPushButton:disabled:hover {{ border-color: {button_off_border}; }}
+            QPushButton#link {{
+                background: transparent; border: none; padding: 2px 0;
+                color: {ACCENT}; font-weight: 500; text-align: left;
+            }}
+            QPushButton#link:hover {{ text-decoration: underline; }}
+            QPushButton#link:disabled {{ color: {button_off_text}; background: transparent; border: none; }}
+            QProgressBar {{ background: {border}; border: none; border-radius: 2px; }}
+            QProgressBar::chunk {{ background: {ACCENT}; border-radius: 2px; }}
+            #instanceName {{ font-size: 15px; font-weight: 600; }}
+            #small {{ color: {muted}; font-size: 11px; }}
+            #stateOn {{ color: #34c759; font-weight: 600; }}
+            #stateOff {{ color: {muted}; font-weight: 500; }}
+            #sideLabel {{
+                font-size: 10px; font-weight: 700; color: {muted}; letter-spacing: 1.1px;
+            }}
+            #arrow {{ font-size: 22px; color: {muted}; }}
+            QComboBox {{
+                background: {button_bg}; border: 1px solid {button_border};
+                border-radius: 7px; padding: 6px 10px; min-height: 20px;
+            }}
+            QComboBox:hover {{ border-color: {ACCENT}; }}
+            QComboBox:disabled {{ color: {button_off_text}; background: {button_off_bg}; }}
+            QComboBox#picker {{ combobox-popup: 0; padding: 0; border-radius: 9px; min-height: 54px; }}
+            QComboBox#picker::drop-down {{ border: none; width: 0px; }}
+            QComboBox#picker::down-arrow {{ image: none; width: 0px; height: 0px; }}
+            QComboBox#picker QAbstractItemView {{
+                background: {surface}; border: 1px solid {button_border};
+                border-radius: 9px; padding: 4px; outline: 0;
+            }}
+            QTabWidget::pane {{ border: none; }}
+            QTabBar::tab {{
+                padding: 7px 18px; margin-right: 4px; border: 1px solid transparent;
+                border-radius: 7px; color: {muted}; font-weight: 500;
+            }}
+            QTabBar::tab:selected {{
+                background: {surface}; border-color: {border}; color: palette(text);
+            }}
+            QTabBar::tab:hover:!selected {{ color: {ACCENT}; }}
+            #appRoot {{ background: {window_bg}; }}
+            #segments {{
+                background: {log_bg}; border: 1px solid {border}; border-radius: 9px;
+            }}
+            QPushButton#segment {{
+                background: transparent; border: 1px solid transparent; border-radius: 7px;
+                padding: 5px 20px; color: {muted}; font-weight: 500;
+            }}
+            QPushButton#segment:hover:!checked {{ color: palette(text); }}
+            QPushButton#segment:checked {{
+                background: {button_bg}; border-color: {button_border}; color: palette(text);
+                font-weight: 600;
+            }}
+            #scrim {{ background: rgba(0, 0, 0, 0.45); }}
+            #sheet {{ background: {surface}; border: 1px solid {button_border}; border-radius: 14px; }}
+            #sheetTitle {{ font-size: 15px; font-weight: 600; }}
+            #sheetDetails {{ color: palette(text); background: {log_bg}; border-radius: 8px; padding: 10px; }}
+            #sheetError {{ color: #ff6961; }}
+            QLineEdit#field {{
+                background: {log_bg}; border: 1px solid {button_border}; border-radius: 8px;
+                padding: 8px 10px; selection-background-color: {ACCENT};
+            }}
+            QLineEdit#field:focus {{ border-color: {ACCENT}; }}
+            QPushButton#dangerPrimary {{
+                background: #d70015; border: 1px solid #d70015; color: white;
+                font-weight: 600; padding: 9px 22px;
+            }}
+            QPushButton#dangerPrimary:hover {{ background: #b80012; border-color: #b80012; }}
+            #savedRow {{ background: {surface}; border: 1px solid {border}; border-radius: 10px; }}
+            #savedTitle {{ font-weight: 600; }}
+            QPushButton#danger:hover {{ border-color: #ff453a; color: #ff453a; }}
+            QScrollArea {{ border: none; background: transparent; }}
+            #rows {{ background: transparent; }}
+        """
 
 
 # --------------------------------------------------------------------------- window
@@ -353,77 +516,7 @@ class MigratorWindow(QWidget):
 
     def _apply_style(self) -> None:
         dark = self.palette().color(QPalette.Window).lightness() < 128
-        surface = "#1c1c1e" if dark else "#ffffff"
-        border = "#323235" if dark else "#e3e3e6"
-        muted = "#8e8e93" if dark else "#6e6e73"
-        log_bg = "#141416" if dark else "#fafafa"
-        # Buttons need more contrast than the cards, or a disabled one reads as
-        # a line of plain text rather than a control that is switched off.
-        button_bg = "#2c2c2f" if dark else "#ffffff"
-        button_border = "#48484d" if dark else "#c8c6c2"
-        # A disabled button has to be unmistakably recessed. Made too close to
-        # the enabled fill, it invites a click that does nothing at all.
-        button_off_bg = "#191919" if dark else "#f4f3f1"
-        button_off_border = "#2a2a2d" if dark else "#e4e2de"
-        button_off_text = "#5c5a58" if dark else "#b0ada9"
-
-        self.setStyleSheet(f"""
-            QWidget {{
-                font-family: '.AppleSystemUIFont', 'Helvetica Neue', Helvetica;
-                font-size: 13px;
-            }}
-            #title {{ font-size: 21px; font-weight: 600; }}
-            #muted {{ color: {muted}; }}
-            #eyebrow {{
-                font-size: 10px; font-weight: 700; color: {muted}; letter-spacing: 1.1px;
-            }}
-            #accountName {{ font-size: 16px; font-weight: 600; }}
-            #cardTitle {{ font-size: 15px; font-weight: 600; }}
-            #status {{ color: {muted}; }}
-            #status[error="true"] {{ color: {ACCENT}; }}
-            #card {{
-                background: {surface}; border: 1px solid {border}; border-radius: 12px;
-            }}
-            #banner {{
-                background: rgba(201,100,66,0.12);
-                border: 1px solid rgba(201,100,66,0.35);
-                border-radius: 8px;
-            }}
-            #bannerText {{ color: {ACCENT}; }}
-            #log {{
-                background: {log_bg}; border: 1px solid {border};
-                border-radius: 10px; padding: 10px; color: {muted};
-            }}
-            QPushButton {{
-                background: {button_bg};
-                border: 1px solid {button_border};
-                border-radius: 7px;
-                padding: 7px 16px;
-                font-weight: 500;
-            }}
-            QPushButton:hover {{ border-color: {ACCENT}; }}
-            QPushButton:pressed {{ background: {button_off_bg}; }}
-            QPushButton#primary {{
-                background: {ACCENT}; border: 1px solid {ACCENT};
-                color: white; font-weight: 600; padding: 9px 22px;
-            }}
-            QPushButton#primary:hover {{ background: #b5573a; border-color: #b5573a; }}
-            QPushButton:disabled, QPushButton#primary:disabled {{
-                color: {button_off_text};
-                background: {button_off_bg};
-                border: 1px solid {button_off_border};
-                font-weight: 400;
-            }}
-            QPushButton:disabled:hover {{ border-color: {button_off_border}; }}
-            QPushButton#link {{
-                background: transparent; border: none; padding: 2px 0;
-                color: {ACCENT}; font-weight: 500; text-align: left;
-            }}
-            QPushButton#link:hover {{ text-decoration: underline; }}
-            QPushButton#link:disabled {{ color: {button_off_text}; background: transparent; border: none; }}
-            QProgressBar {{ background: {border}; border: none; border-radius: 2px; }}
-            QProgressBar::chunk {{ background: {ACCENT}; border-radius: 2px; }}
-        """)
+        self.setStyleSheet(stylesheet(dark))
 
     # -- reading this Mac --------------------------------------------------
 
@@ -591,23 +684,7 @@ class MigratorWindow(QWidget):
 
         when = info.created_at.strftime("%d %b %Y, %H:%M") if info.created_at else "an unknown date"
         target = self.who.label if self.who else "this account"
-        lines = []
-        for kind, noun in (("chat", "chat"), ("cowork", "Cowork chat")):
-            added, updated = plan.count(kind, False), plan.count(kind, True)
-            if added:
-                lines.append(f"{added} {noun}{'s' if added != 1 else ''} to add")
-            if updated:
-                lines.append(f"{updated} {noun}{'s' if updated != 1 else ''} to update with a newer copy")
-        files = plan.count("file", False) + plan.count("file", True)
-        if files:
-            lines.append(f"{files} other file{'s' if files != 1 else ''} — transcripts, settings, plugins, skills")
-        if plan.writes:
-            lines.append(f"{len(plan.writes)} list{'s' if len(plan.writes) != 1 else ''} to merge — "
-                         + ", ".join(sorted({w.label for w in plan.writes})))
-        if plan.kept_newer:
-            lines.append(f"{plan.kept_newer} item{'s' if plan.kept_newer != 1 else ''} kept, because the copy here is newer")
-        if plan.deleted_here:
-            lines.append(f"{plan.deleted_here} chat{'s' if plan.deleted_here != 1 else ''} you deleted here stay{'s' if plan.deleted_here == 1 else ''} deleted")
+        lines = plan_lines(plan)
 
         same = info.account_uuid == plan.target_uuid
         intro = (
@@ -773,13 +850,12 @@ class MigratorWindow(QWidget):
     # -- misc --------------------------------------------------------------
 
     def _quit_claude(self) -> None:
-        """Ask Claude to quit, the same as Cmd-Q. A request, never a kill: it
-        gets to finish and save. The poll notices once it has gone."""
-        subprocess.run(
-            ["osascript", "-e", 'tell application "Claude" to quit'],
-            capture_output=True,
-            text=True,
-        )
+        """Ask the main Claude to quit, the same as Cmd-Q. A request, never a
+        kill: it gets to finish and save. The poll notices once it has gone.
+        Addressed by process, so another instance is never the one asked."""
+        pid = main_claude_pid()
+        if pid is not None:
+            instances.request_quit(pid)
         self._set_status("Asking Claude to quit…", error=False)
 
     def _reveal(self) -> None:
@@ -803,19 +879,33 @@ class MigratorWindow(QWidget):
 
 def main() -> int:
     app = QApplication([])
-    app.setApplicationName("Claude Migrator")
-    app.setApplicationDisplayName("Claude Migrator")
+    app.setApplicationName("Claude Manager")
+    app.setApplicationDisplayName("Claude Manager")
 
     lock = safety.SingleInstance(Path.home() / "Library" / "Caches" / "claude-migrator.lock")
     try:
         lock.__enter__()
     except SafetyError as exc:
-        QMessageBox.warning(None, "Claude Migrator", str(exc))
+        QMessageBox.warning(None, "Claude Manager", str(exc))
         return 1
 
     try:
-        window = MigratorWindow(storage.APP_SUPPORT, storage.CLI_HOME)
+        from .instances_ui import MainWindow
+        from . import transfer
+
+        try:  # only now, with the lock held, can nothing of ours be mid-job
+            instances.clean_leftovers(instances.LAUNCHERS, transfer.WORK)
+        except Exception:  # tidying is a nicety; never keep the app from opening over it
+            pass
+
+        window = MainWindow(storage.APP_SUPPORT, storage.CLI_HOME)
         window.show()
-        return app.exec()
+        code = app.exec()
     finally:
         lock.__exit__()
+    if any(t.is_alive() and t.daemon for t in threading.enumerate()):
+        # Only a read-only background scan can still be running (the window
+        # never closes during a job). Leave now rather than tear Qt down
+        # under it.
+        os._exit(code)
+    return code

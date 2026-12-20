@@ -29,7 +29,7 @@ import shutil
 import socket
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -82,8 +82,14 @@ class Item:
     rel: str  # where it lands inside the backup
 
 
-def items_for(account_uuid: str, app_support: Path, cli_home: Path) -> list[Item]:
-    """Everything that goes into a backup of one account, in copy order."""
+def items_for(
+    account_uuid: str, app_support: Path, cli_home: Path, include_cli: bool = True
+) -> list[Item]:
+    """Everything that goes into a backup of one account, in copy order.
+
+    `include_cli` False leaves ~/.claude out, for a move between two Claude
+    instances on this Mac: they share that folder, so there is nothing to carry.
+    """
     found = [
         Item("Claude Code chats", app_support / storage.CODE_TREE / account_uuid,
              f"account/{storage.CODE_TREE}"),
@@ -98,11 +104,21 @@ def items_for(account_uuid: str, app_support: Path, cli_home: Path) -> list[Item
                                   f"account/{storage.SKILLS_TREE}/{org.name}"))
     for name in APP_ITEMS:
         found.append(Item("Desktop setup", app_support / name, f"app/{name}"))
-    if cli_home.is_dir():
+    if include_cli and cli_home.is_dir():
         for entry in sorted(cli_home.iterdir()):
             if entry.name not in CLI_SKIP:
                 found.append(Item("Claude Code setup", entry, f"cli/{entry.name}"))
     return [item for item in found if item.src.exists() and not item.src.is_symlink()]
+
+
+def linked_items(cli_home: Path) -> list[str]:
+    """Top-level entries of ~/.claude that are symlinks (dotfile setups often
+    link settings.json, CLAUDE.md or skills). A backup leaves them out, since
+    what they point to lives elsewhere; the window says which."""
+    try:
+        return sorted(e.name for e in cli_home.iterdir() if e.is_symlink() and e.name not in CLI_SKIP)
+    except OSError:
+        return []
 
 
 def _files(root: Path):
@@ -160,6 +176,7 @@ class BackupResult:
     path: Path
     files: int
     total_bytes: int
+    left_out: list[str] = field(default_factory=list)  # symlinks in ~/.claude, not followed
 
 
 def run_backup(
@@ -170,6 +187,7 @@ def run_backup(
     cli_home: Path,
     parent: Path | None = None,
     progress: ProgressFn | None = None,
+    include_cli: bool = True,
 ) -> BackupResult:
     """Copy everything belonging to `account` into a new folder, then verify it.
 
@@ -179,18 +197,25 @@ def run_backup(
     been touched.
     """
     parent = parent or DOWNLOADS
-    items = items_for(account.uuid, app_support, cli_home)
+    items = items_for(account.uuid, app_support, cli_home, include_cli)
     if not any(item.rel.startswith("account/") for item in items):
         raise SafetyError("This account has nothing on this Mac to back up yet.")
 
     if progress:
         progress(0, 0, "Listing files…")
-    index: dict[str, int] = {}
+    # Size of every file before copying. ~/.claude is live (Claude Code keeps
+    # writing transcripts and history while this runs), so a file may grow,
+    # change or vanish between this list and the copy; the check below allows
+    # for that, and only a copy that does not match its file is an error.
+    listed: dict[str, tuple[Path, int]] = {}
     for item in items:
         for path in _files(item.src):
             rel = item.rel if path == item.src else f"{item.rel}/{path.relative_to(item.src).as_posix()}"
-            index[rel] = path.stat().st_size
-    total = sum(index.values())
+            try:
+                listed[rel] = (path, path.stat().st_size)
+            except OSError:
+                continue  # gone already
+    total = sum(size for _, size in listed.values())
 
     parent.mkdir(parents=True, exist_ok=True)
     safety.require_free_space(parent, total)
@@ -202,18 +227,33 @@ def run_backup(
                 progress(number, len(items), item.label)
             _clone(item.src, dest / item.rel)
 
-        servers = _cli_mcp_servers(cli_home)
+        if progress:
+            progress(0, 0, "Checking the copy…")
+        index: dict[str, int] = {}
+        damaged = []
+        for rel, (src, before) in listed.items():
+            copy = dest / rel
+            copied = copy.stat().st_size if copy.is_file() and not copy.is_symlink() else None
+            try:
+                now = src.stat().st_size
+            except OSError:
+                now = None
+            if copied is None:
+                if now is not None:
+                    damaged.append(rel)  # still there, yet not copied
+                continue  # deleted before it could be copied: nothing to keep
+            low, high = min(before, now if now is not None else before), max(before, now or 0)
+            if before == now and copied != before or not low <= copied <= high:
+                damaged.append(rel)
+                continue
+            index[rel] = copied
+
+        servers = _cli_mcp_servers(cli_home) if include_cli else {}
         if servers:
             payload = json.dumps({"mcpServers": servers}, indent=2)
             safety.write_atomic(dest / "cli" / MCP_FILE, payload)
             index[f"cli/{MCP_FILE}"] = (dest / "cli" / MCP_FILE).stat().st_size
 
-        if progress:
-            progress(0, 0, "Checking the copy…")
-        damaged = [
-            rel for rel, size in index.items()
-            if not (dest / rel).is_file() or (dest / rel).stat().st_size != size
-        ]
         if damaged:
             raise SafetyError(
                 f"The copy did not match the original ({len(damaged)} file(s), "
@@ -234,4 +274,5 @@ def run_backup(
     except BaseException:
         shutil.rmtree(dest, ignore_errors=True)
         raise
-    return BackupResult(path=dest, files=len(index), total_bytes=sum(index.values()))
+    return BackupResult(path=dest, files=len(index), total_bytes=sum(index.values()),
+                        left_out=linked_items(cli_home) if include_cli else [])

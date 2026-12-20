@@ -164,3 +164,10 @@ def test_a_lock_left_by_a_dead_process_is_reclaimed(tmp_path: Path) -> None:
     lock.write_text("999999")  # a pid that cannot be running
     with safety.SingleInstance(lock):
         assert lock.read_text() == str(os.getpid())
+
+
+def test_a_leftover_lock_file_never_blocks_a_start(tmp_path: Path) -> None:
+    lock = tmp_path / "lock"
+    lock.write_text(str(os.getppid()))  # a live process, but one holding no lock
+    with safety.SingleInstance(lock):
+        assert lock.read_text() == str(os.getpid())

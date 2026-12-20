@@ -50,7 +50,7 @@ def age(path: Path, seconds: float) -> None:
 
 def test_a_folder_that_is_not_a_backup_is_refused(tmp_path) -> None:
     (tmp_path / "random").mkdir()
-    with pytest.raises(SafetyError, match="not a Claude Migrator backup"):
+    with pytest.raises(SafetyError, match="not a Claude Manager backup"):
         restore.read_backup(tmp_path / "random")
 
 
@@ -375,3 +375,143 @@ def test_deletion_markers_in_a_backup_are_not_carried_over(storage_root, cli_roo
     import_into(back_up(storage_root, cli_root, tmp_path), storage_root, cli_root, tmp_path)
     assert not (new_org(storage_root) / "deleted_current").exists()
     assert (new_org(storage_root) / "local_current.json").exists()
+
+
+# ------------------------------------- which copy is newer, by its contents
+
+
+def write_chat(path: Path, title: str, last_activity: int, cli: str = "cli-x") -> None:
+    path.write_text(json.dumps({
+        "sessionId": path.stem, "cliSessionId": cli, "title": title, "lastActivityAt": last_activity,
+    }))
+
+
+def test_a_chat_carried_on_elsewhere_replaces_a_copy_claude_merely_touched(storage_root, cli_root, tmp_path) -> None:
+    """Regression: Claude rewrites session files when an account signs in,
+    without touching the conversation. The stale copy then had the newer file
+    timestamp, so the import kept it and the latest messages never arrived."""
+    source = storage_root / "claude-code-sessions" / OLD / OLD_ORG / "local_old0.json"
+    write_chat(source, "Carried on", 1_790_000_900_000, cli="cli-new")
+    folder = back_up(storage_root, cli_root, tmp_path)
+
+    here = new_org(storage_root) / "local_old0.json"
+    write_chat(here, "Stale", 1_790_000_000_000, cli="cli-old")
+    age(here, -600)  # touched by Claude after the backup was made
+
+    import_into(folder, storage_root, cli_root, tmp_path)
+    assert json.loads(here.read_text())["cliSessionId"] == "cli-new"
+
+
+def test_a_chat_carried_on_here_is_kept_even_when_its_file_looks_older(storage_root, cli_root, tmp_path) -> None:
+    source = storage_root / "claude-code-sessions" / OLD / OLD_ORG / "local_old0.json"
+    write_chat(source, "Backed up", 1_790_000_000_000)
+    folder = back_up(storage_root, cli_root, tmp_path)
+
+    here = new_org(storage_root) / "local_old0.json"
+    write_chat(here, "Carried on here", 1_790_000_900_000)
+    age(here, 86400)
+
+    plan = plan_into(folder, storage_root, cli_root)
+    assert plan.kept_newer >= 1
+    restore.execute_import(plan, storage_root, cli_root, undo_parent=tmp_path / "Downloads")
+    assert json.loads(here.read_text())["title"] == "Carried on here"
+
+
+def test_the_same_conversation_touched_by_claude_counts_as_unchanged(storage_root, cli_root, tmp_path) -> None:
+    folder = back_up(storage_root, cli_root, tmp_path)
+    import_into(folder, storage_root, cli_root, tmp_path)
+    for chat in new_org(storage_root).glob("local_old*.json"):
+        age(chat, -600)
+    plan = plan_into(folder, storage_root, cli_root)
+    assert plan.is_empty, [c.dst.name for c in plan.copies]
+    assert plan.kept_newer == 0
+
+
+def test_the_longer_transcript_wins_whatever_the_timestamps_say(storage_root, cli_root, tmp_path) -> None:
+    """Transcripts only ever grow, so the longer one holds everything the shorter one does."""
+    transcript = cli_root / "projects" / "-tmp-project" / "cli-old0.jsonl"
+    transcript.write_text('{"type":"user"}\n{"type":"assistant"}\n')
+    age(transcript, 86400)
+    folder = back_up(storage_root, cli_root, tmp_path)
+
+    transcript.write_text('{"type":"user"}\n')
+    age(transcript, -600)
+    import_into(folder, storage_root, cli_root, tmp_path)
+    assert transcript.read_text().count("\n") == 2
+
+
+def test_a_cowork_chats_folder_follows_the_chat(storage_root, cli_root, tmp_path) -> None:
+    old_cowork = storage_root / "local-agent-mode-sessions" / OLD / OLD_ORG
+    write_chat(old_cowork / "local_cw0.json", "Cowork, carried on", 1_790_000_900_000)
+    (old_cowork / "local_cw0" / "blob.bin").write_bytes(b"latest")
+    folder = back_up(storage_root, cli_root, tmp_path)
+
+    cowork = new_org(storage_root, "local-agent-mode-sessions")
+    write_chat(cowork / "local_cw0.json", "Cowork, stale", 1_790_000_000_000)
+    (cowork / "local_cw0").mkdir()
+    (cowork / "local_cw0" / "blob.bin").write_bytes(b"stale")
+    for path in (cowork / "local_cw0.json", cowork / "local_cw0" / "blob.bin"):
+        age(path, -600)
+
+    import_into(folder, storage_root, cli_root, tmp_path)
+    assert (cowork / "local_cw0" / "blob.bin").read_bytes() == b"latest"
+    assert json.loads((cowork / "local_cw0.json").read_text())["title"] == "Cowork, carried on"
+
+
+def test_a_chat_carried_on_after_it_was_deleted_here_comes_back(storage_root, cli_root, tmp_path) -> None:
+    """Regression: a chat deleted in A in September, then carried on in B in
+    October, was kept out of A because of September's deletion marker."""
+    source = storage_root / "claude-code-sessions" / OLD / OLD_ORG / "local_old1.json"
+    write_chat(source, "Carried on after the deletion", 1_790_000_900_000)
+    folder = back_up(storage_root, cli_root, tmp_path)
+    marker = new_org(storage_root) / "deleted_old1"
+    marker.write_text("1789603800051")  # deleted well before that last message
+
+    plan = plan_into(folder, storage_root, cli_root)
+    assert plan.deleted_here == 0 and plan.undeleted == 1
+    result = restore.execute_import(plan, storage_root, cli_root, undo_parent=tmp_path / "Downloads")
+
+    assert json.loads((new_org(storage_root) / "local_old1.json").read_text())["title"] == "Carried on after the deletion"
+    assert not marker.exists(), "a marker left beside the chat could hide it again"
+    saved = result.undo / "Claude" / "claude-code-sessions" / NEW / NEW_ORG / "deleted_old1"
+    assert saved.read_text() == "1789603800051"
+
+
+def test_a_chat_deleted_here_after_its_last_message_stays_deleted(storage_root, cli_root, tmp_path) -> None:
+    marker = new_org(storage_root) / "deleted_old1"
+    marker.write_text("1790000900000")  # deleted after the backup's last message
+    import_into(back_up(storage_root, cli_root, tmp_path), storage_root, cli_root, tmp_path)
+    assert not (new_org(storage_root) / "local_old1.json").exists()
+    assert marker.exists()
+
+
+def test_a_marker_without_a_readable_date_keeps_the_chat_deleted(storage_root, cli_root, tmp_path) -> None:
+    (new_org(storage_root) / "deleted_old1").write_text("garbled")
+    import_into(back_up(storage_root, cli_root, tmp_path), storage_root, cli_root, tmp_path)
+    assert not (new_org(storage_root) / "local_old1.json").exists()
+
+
+def test_a_cowork_chat_carried_on_after_deletion_comes_back_with_its_folder(storage_root, cli_root, tmp_path) -> None:
+    old_cowork = storage_root / "local-agent-mode-sessions" / OLD / OLD_ORG
+    write_chat(old_cowork / "local_cw0.json", "Cowork, carried on", 1_790_000_900_000)
+    folder = back_up(storage_root, cli_root, tmp_path)
+    cowork = new_org(storage_root, "local-agent-mode-sessions")
+    (cowork / "deleted_cw0").write_text("1789603800051")
+
+    import_into(folder, storage_root, cli_root, tmp_path)
+    assert (cowork / "local_cw0.json").exists()
+    assert (cowork / "local_cw0" / "blob.bin").read_bytes() == b"payload"
+    assert not (cowork / "deleted_cw0").exists()
+
+
+def test_claude_json_is_read_again_when_written(storage_root, cli_root, tmp_path) -> None:
+    """Claude Code keeps writing ~/.claude.json, also while the plan waits for a yes."""
+    folder = back_up(storage_root, cli_root, tmp_path)
+    claude_json = cli_root.parent / ".claude.json"
+    claude_json.write_text(json.dumps({"numStartups": 1}))
+    plan = plan_into(folder, storage_root, cli_root)
+    claude_json.write_text(json.dumps({"numStartups": 2, "mcpServers": {"linear": {"url": "x"}}}))
+    restore.execute_import(plan, storage_root, cli_root, undo_parent=tmp_path / "undo")
+    data = json.loads(claude_json.read_text())
+    assert data["numStartups"] == 2
+    assert data["mcpServers"] == {"linear": {"url": "x"}, "github": {"command": "gh-mcp"}}

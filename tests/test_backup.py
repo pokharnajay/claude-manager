@@ -136,3 +136,50 @@ def test_progress_is_reported(storage_root, cli_root, tmp_path) -> None:
         parent=tmp_path / "out", progress=lambda i, n, label: seen.append(label),
     )
     assert "Claude Code chats" in seen
+
+
+def test_a_file_that_grows_or_goes_during_the_backup_is_fine(storage_root, cli_root, tmp_path, monkeypatch) -> None:
+    """~/.claude is live: Claude Code appends to transcripts and history while it runs."""
+    growing = cli_root / "history.jsonl"
+    growing.write_text("one\n")
+    leaving = cli_root / "todo-gone.json"
+    leaving.write_text("{}")
+    clone = backup._clone
+
+    def busy_clone(src, dst):
+        if src == cli_root / "history.jsonl":
+            with open(growing, "a") as handle:
+                handle.write("two\n" * 100)
+        if src == leaving:
+            leaving.unlink()
+            return
+        clone(src, dst)
+
+    monkeypatch.setattr(backup, "_clone", busy_clone)
+    result = make(storage_root, cli_root, tmp_path)
+    files = json.loads((result.path / "manifest.json").read_text())["files"]
+    assert files["cli/history.jsonl"] == (result.path / "cli" / "history.jsonl").stat().st_size
+    assert "cli/todo-gone.json" not in files
+
+
+def test_a_copy_that_lost_data_stops_the_backup(storage_root, cli_root, tmp_path, monkeypatch) -> None:
+    clone = backup._clone
+
+    def short_clone(src, dst):
+        clone(src, dst)
+        if src == cli_root / "CLAUDE.md":
+            dst.write_text("Be")
+
+    monkeypatch.setattr(backup, "_clone", short_clone)
+    with pytest.raises(SafetyError, match="did not match"):
+        make(storage_root, cli_root, tmp_path)
+    assert not list((tmp_path / "Downloads").glob("claude-app-backup-*"))
+
+
+def test_linked_items_in_claude_folder_are_named(storage_root, cli_root, tmp_path) -> None:
+    elsewhere = tmp_path / "dotfiles" / "settings.json"
+    elsewhere.parent.mkdir()
+    elsewhere.write_text("{}")
+    (cli_root / "settings.json").unlink(missing_ok=True)
+    (cli_root / "settings.json").symlink_to(elsewhere)
+    assert make(storage_root, cli_root, tmp_path).left_out == ["settings.json"]
